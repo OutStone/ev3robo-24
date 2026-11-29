@@ -43,7 +43,8 @@ if True:
 
     v = CC.v
     
-    Move_log = M_l.Move_log
+    # Move_log = M_l.Move_log
+    Move_log = CC.Move_log
     record_index = 0
 
 

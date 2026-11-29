@@ -1,5 +1,11 @@
 #!/usr/bin/env pybricks-micropython
-# pridat nastaveni pozice packy pres kostku pri pousteni
+# pri spusteni:
+#   - nastaveni dopredu dozadu na tu klasickou pozici
+#   - nastaveni pravolevo
+#   - vybrani tech otocenych
+#   - otazka zda muze popojet (kdyz treba)
+#   - popojeti 
+
 from pybricks.hubs import EV3Brick
 from pybricks.ev3devices import (Motor, TouchSensor, ColorSensor,
                                  InfraredSensor, UltrasonicSensor, GyroSensor)
@@ -14,6 +20,8 @@ import constants_robo as RC
 ##--##--##--## CODE CONSTANTS ##--##--##--##
 import constants_code as CC
 
+##--##--##--## CODE CONSTANTS ##--##--##--##
+import Main_Log as M_L
 ## robo setup
 if True:
 
@@ -55,17 +63,23 @@ if True:
 
     v = CC.v
     
-    Record_log = CC.Move_log
+    Record_log = M_L.Move_log
     record_index = 0
 
 # helping funcs
-def move_info(i):
+def move_info():
     global time_last,t,Motors,Move_log
     gap = '           '
-    print(gap + 'angle: '+ str(round(Move_log[-1][1]*2,-2)/2))
+    if Move_log[-1]['t'] == 'R':
+        print(gap + 'angle: '+ str(round(Move_log[-1]['xy'][0]*2,-2)/2))
+    elif Move_log[-1]['t'] == 'A':
+        print(gap + 'angles: '
+                        + str(round(Move_log[-1]['xy'][0]*2,-2)/2) + '  '
+                        + str(round(Move_log[-1]['xy'][1]*2,-2)/2))
+    elif Move_log[-1]['t'] == 'D':
+        print(gap + 'I wont print angles for 2D movement - its hard') #TODO: add this 
+
     print(gap + '   T=  '+ str(round(t,-2)) +'; dT= ' +  str(round(t - time_last, -2)))
-    if i == 1:
-        print(gap + 'delta arm:', Motors[1][0].angle() - Motors[1][1].angle() )
 
 def reset():
     global Move_log,index,Time_log,time_last,record_index
@@ -117,6 +131,7 @@ def cls():
 
 # movement funcs
 def manual(i,speed_type, dir):
+    #TODO: do I have to rework this too?
     global hodinky, Motors, v, Ev3
     global Time_log, Move_log, time_last, t, stop
     hodinky.resume()
@@ -139,103 +154,79 @@ def manual(i,speed_type, dir):
     # DATA management
     index = len(Move_log)
     Time_log[i] += t-time_last
-    Move_log.append([
-            'A',
-            Motors[i][0].angle(),
-            i,
-            speed_type
-    ])
+    Move_log.append({
+            't' :'R',
+            'xy':[Motors[i][0].angle()],
+            'v' :speed_type,
+            'c' : ''
+    })
 
-    move_info(i)
+    if i == 1:
+        Move_log[-1]['t'] = 'A'
+        Move_log[-1]['xy'].append(Motors[i][1].angle())
+
+    move_info()
     time_last = t
 
-
-def checkpoints(n):
-    global hodinky, Motors, v
-    dir = 1 if n < 0 else -1
-    n = abs(n)
-    reached = [n, n] 
-    now_pressed = [False, False] 
-
-    # robo starts with already pressed btn -> target number is highered (this btn does not count)
-    for i in [0,1]:
-        if Btns[i].pressed():
-            reached[i] += 1
-
-    hodinky.resume()
-    Motors[1][0].run(v["quick"][1] * dir)
-    Motors[1][1].run(v["quick"][1] * dir)
-            
-    while reached[0] + reached[1] != 0:
-        for i in [0,1]:
-            if reached[i] == 0:
-                continue
-                
-            if Btns[i].pressed():
-                if not now_pressed[i]:
-                    now_pressed[i] = True
-
-                    reached[i] -= 1
-                    if reached[i] == 0:
-                        Motors[1][i].hold()
-            else:
-                if now_pressed[i]: 
-                    now_pressed[i] = False
-
-        wait(CC.button_delay)
-    hodinky.pause()
-
-
-def _2D(r,a):
-    global hodinky, Motors, v
-
-    hodinky.resume()
-    
-    Motors[0][0].run_target(
-                v['fast'][0],
-                r,
-                 wait=False
-    )
-    Motors[1][0].run_target(
-                v['fast'][1],
-                a,
-                wait=False
-        )
-    Motors[1][1].run_target(
-                v['fast'][1],
-                a
-    )
-    while abs(Motors[0][0].speed()) > 10: # TODO: nechci tady pridat kontrolu i toho druhyho z ramena?
-        wait(CC._2d_delay)
-    hodinky.pause()
-
-def single(t,i):
+def single(i,alpha):
     hodinky.resume()
 
-    alpha = Motors[1][i].angle()
-    
-    Motors[1][i].reset_angle(alpha - t)
     Motors[1][i].run_target(
                 v[ 'quick' ][ 1 ], # speed - first coord carries boost values
                 alpha,
     )
     hodinky.pause()
 
-# Following STORED COMMANDS
-def recorded_angle(cmd):
+
+def _2D(coords,speeds = ['fast','fast','fast']):
     global hodinky, Motors, v
-    i = cmd[2]
 
     hodinky.resume()
-    if len(Motors[ i ]) > 1:
-        Motors[i][0].run_target(
-                    v[ cmd[3] ][ cmd[2] ], # speed - first coord carries boost values
-                    cmd[1],
-                    wait=False
-        )
-    Motors[i][ -1 ].run_target(         # running the first motor from the end, there are either two or just one motor.  for two it now runs the secodn one (the first one is already running asynchonously) 
-                    v[ cmd[3] ][ cmd[2] ], # speed - first coord carries boost values
-                    cmd[1]
+    
+    Motors[0][0].run_target(
+                v[speeds[0]][0],
+                coords[0][0],
+                wait=False
+    )
+    Motors[1][0].run_target(
+                v[speeds[0]][1],
+                coords[1][0],
+                wait=False
+    )
+    Motors[1][1].run_target(
+                v[speeds[0]][1],
+                coords[1][1]
+    )
+    while not Motors[0][0].control.done() or not Motors[1][0].control.done():
+        wait(CC._2d_delay)
+    hodinky.pause()
+
+# Following STORED COMMANDS
+def angle_arm(cmd):
+    global hodinky, Motors, v
+
+    hodinky.resume()
+    Motors[1][0].run_target(
+                v[ cmd['v'] ][ 1 ],
+                cmd['xy'][0],
+                wait=False
+    )
+    Motors[1][ -1 ].run_target(
+                v[ cmd['v'] ][ 1 ],
+                cmd['xy'][1],
+    )
+    while not Motors[1][0].control.done():
+        wait(CC.arm_delay)
+    hodinky.pause()
+
+
+def angle_rotor(cmd):
+    global hodinky, Motors, v
+
+    hodinky.resume()
+    Motors[0][0].run_target(
+                v[ cmd['v'] ][ 0 ],
+                cmd['xy'][0],
     )
     hodinky.pause()
 
@@ -250,34 +241,32 @@ def from_record(index):
     cmd = Record_log[index]
 
     # the MOVEMENT
-    typ = cmd[0] 
+    typ = cmd['t'] 
     if typ == 'A':
-        recorded_angle(cmd)
-    if typ == 'P':
-        checkpoints(cmd[1])
+        angle_arm(cmd)
+    if typ == 'R':
+        angle_rotor(cmd)
     if typ == 'D':
-        _2D(cmd[1],cmd[2]) 
+        if type(cmd['v']) == type([]): 
+            _2D(cmd['xy'],cmd['v']) 
+        else:
+            _2D(cmd['xy'])
     if typ == 'S':
-        single(cmd[1],cmd[2])       
+        print('this one needs to be remade - index:',index)
 
     # DATA management
     if True:
         t = hodinky.time()
-        if typ != 'D':
-            Time_log[cmd[2]] += t-time_last
-        else:
+        if typ == 'A':
+            Time_log[1] += t-time_last
+        if typ == 'R':
+            Time_log[0] += t-time_last
+        if typ == 'D':
             Time_log[2] += t-time_last
-        Move_log.append([
-                cmd[0],
-                cmd[1],
-                cmd[2],
-                cmd[3]
-        ])
 
-        if len(cmd) > 4:
-            Move_log[-1].append(cmd[4])
-    
-    move_info(cmd[2])
+        Move_log.append(cmd) 
+
+    move_info()
     time_last = t
 
 # other movement
@@ -286,30 +275,33 @@ def home():
     # arm half way home
     if True:
         Motors[1][0].run_target(
-                    v[ "fast" ][ 1 ], # speed - first coord carries boost values
-                    -570,
+                    v[ "fast" ][ 1 ],
+                    -650,
                     wait = False
         )
-        Motors[1][ 1 ].run_target(         # running the first motor from the end, there are either two or just one motor.  for two it now runs the secodn one (the first one is already running asynchonously) 
-                        v[ "fast" ][ 1 ], # speed - first coord carries boost values
-                        -570
+        Motors[1][1].run_target(
+                        v[ "fast" ][ 1 ],
+                        -650
         )
 
+    while not Motors[1][0].control.done():
+        wait(10)
+
     # rotor home
-    Motors[0][ 0 ].run_target(         # running the first motor from the end, there are either two or just one motor.  for two it now runs the secodn one (the first one is already running asynchonously) 
-                    v[ "fast" ][ 0 ], # speed - first coord carries boost values
+    Motors[0][0].run_target(
+                    v[ "fast" ][ 0 ],
                     0
     )
 
     # arm home
     if True:
-        Motors[1][ 0 ].run_target(         # running the first motor from the end, there are either two or just one motor.  for two it now runs the secodn one (the first one is already running asynchonously) 
-                        v[ "fast" ][ 0 ], # speed - first coord carries boost values
+        Motors[1][0].run_target(
+                        v[ "fast" ][ 0 ],
                         0,
                         wait = False
         )
-        Motors[1][ 1 ].run_target(         # running the first motor from the end, there are either two or just one motor.  for two it now runs the secodn one (the first one is already running asynchonously) 
-                        v[ "fast" ][ 0 ], # speed - first coord carries boost values
+        Motors[1][1].run_target(
+                        v[ "fast" ][ 0 ],
                         0
         )
 
@@ -393,12 +385,13 @@ while True:
 
     # REWRITE current POS
     if d.lower() == 'edit pos':
-        x = int(input("arm:"))
+        a = int(input("arm A:"))
+        b = int(input("arm D:"))
         y = int(input("rotor:"))
 
         Motors[0][0].reset_angle(y)
-        Motors[1][0].reset_angle(x)
-        Motors[1][1].reset_angle(x)
+        Motors[1][0].reset_angle(a)
+        Motors[1][1].reset_angle(b)
         continue
 
     if d.lower() == "home":
@@ -407,6 +400,8 @@ while True:
 
     # MERGE last two moves into one 2D
     if d.lower() == 'c':
+        print('for now not functional - maybe next time') #TODO: fix
+        continue
         l = Move_log[-1]
         ll = Move_log[-2]
         
@@ -455,7 +450,7 @@ while True:
     # add a COMMENT
     if d[0].lower() in ['-','.']:
         d = d[1:]
-        Move_log[-1].append(d)
+        Move_log[-1]['c'] = d
         continue
 
     # sorting MOVEMENT vars
@@ -487,7 +482,7 @@ while True:
                 1,
                 "quick"
         ])
-        move_info(1)
+        move_info()
         time_last = t
         continue
 
@@ -513,17 +508,17 @@ while True:
             print("arm target is not convertable to integer:",l[1])
             continue
 
-        _2D(r,a)
+        _2D([[r],[a,a]])
 
         t = hodinky.time()
         Time_log[2] += t-time_last
         time_last = t
-        Move_log.append([
-                'D',
-                r,
-                a,
-                'fast'
-        ])
+        Move_log.append({
+            't' :'D',
+            'xy':[[r],[a,a]],
+            'v' : 'fast',
+            'c' : ''
+        })
 
         print('-- end position:')
         pos()
@@ -535,28 +530,55 @@ while True:
         continue
 
     if d.lower() == 'fix':
-        print("motor on port",RC.Motors['1'])
-        print('dir outwards')
+        print('out of order - maybe next time') #TODO: fix this
+        continue
+        # print("motor on port",RC.Motors['1'])
+        # print('dir outwards')
 
-        a = input('Trim value:')
+        # a = input('Trim value:')
+        # try:
+        #     a = int(a)
+        # except:
+        #     print('not convertable to int')
+        #     continue
+        # i = 0
+
+        # single(a, i)
+
+        # Move_log.append([
+        #     'S',
+        #     a,
+        #     0,
+        #     'quick'
+        # ])
+        # time_last = t
+        
+    if d.lower() == 'single':
+        a = input('which arm? (A=0, D=1):')
         try:
             a = int(a)
         except:
-            print('not convertable to int')
+            print("invadlid arm value")
             continue
-        i = 0
 
-        single(a, i)
-
-        Move_log.append([
-            'S',
-            a,
-            0,
-            'quick'
-        ])
-        time_last = t
+        print(Motors[1][a].angle())
+        target = input('target value:')
         
+        try:
+            target = int(target)
+        except:
+            print("invadlid target value")
+            continue
+        single(a,target)
 
+        vals = ["DOPLNIT","DOPLNIT"] # TODO: make it automatic + add time log
+        vals[a] = target
+        Move_log.append({
+            't' : 'A',
+            'xy': vals,
+            'v' : 'quick',
+            'c' : ''
+            }) 
     # MOVEMENT - from memory
     if d[0].lower() == 'l':
         ask_questions = (d[0].lower() == d[0]) # if "l" is lower case, then it asks questions
