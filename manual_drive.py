@@ -6,6 +6,11 @@
 #   - otazka zda muze popojet (kdyz treba)
 #   - popojeti 
 
+
+# TODO:
+#            - try to give one arm another command while the other still hasn't finished (look one move ahead - if it does not include rotor then it is possible)
+#            - understand the concept of the web editor
+#            - understand the concept of the graphics brick choosing
 from pybricks.hubs import EV3Brick
 from pybricks.ev3devices import (Motor, TouchSensor, ColorSensor,
                                  InfraredSensor, UltrasonicSensor, GyroSensor)
@@ -32,9 +37,7 @@ if True:
     Arm2 = Motor( RC.Motors['2'],positive_direction = Direction.CLOCKWISE )
 
 
-    Motors = [  [Rotor],
-                [Arm1, Arm2]
-    ]
+    Motors = [Rotor, Arm1, Arm2]
 
     Btn_l = 2#TouchSensor(RC.Buttons['l'])
     Btn_r = 1#TouchSensor(RC.Buttons['r'])
@@ -48,14 +51,10 @@ if True:
 
 ## variables setup
 if True:
-    MAIN_CLOCK = StopWatch()
-    MAIN_CLOCK.reset()
-
     hodinky = StopWatch()
     hodinky.reset()
 
-
-    Time_log = [0,0,0]
+    Time_log = [0,0,0] # rotor, arm, 2d
     t = 0
     time_last = 0
 
@@ -64,31 +63,31 @@ if True:
     v = CC.v
     
     Record_log = M_L.Move_log
-    record_index = 0
+    record_index = 1
 
 # helping funcs
 def move_info():
-    global time_last,t,Motors,Move_log
+    global t,Move_log
     gap = '           '
     if Move_log[-1]['t'] == 'R':
-        print(gap + 'angle: '+ str(round(Move_log[-1]['xy'][0]*2,-2)/2))
+        print(gap + 'R:',round(Move_log[-1]['xy'][0][0]*2,-2)/2)
     elif Move_log[-1]['t'] == 'A':
-        print(gap + 'angles: '
-                        + str(round(Move_log[-1]['xy'][0]*2,-2)/2) + '  '
-                        + str(round(Move_log[-1]['xy'][1]*2,-2)/2))
+        print(gap + 'A:',round(Move_log[-1]['xy'][1][0]*2,-2)/2)
+        print(gap + 'D:',round(Move_log[-1]['xy'][1][1]*2,-2)/2)
     elif Move_log[-1]['t'] == 'D':
-        print(gap + 'I wont print angles for 2D movement - its hard') #TODO: add this 
+        print(gap + 'A:',round(Move_log[-1]['xy'][1][0]*2,-2)/2)
+        print(gap + 'D:',round(Move_log[-1]['xy'][1][1]*2,-2)/2)
+        print(gap + 'R:',round(Move_log[-1]['xy'][0][0]*2,-2)/2)
 
-    print(gap + '   T=  '+ str(round(t,-2)) +'; dT= ' +  str(round(t - time_last, -2)))
+    print(gap + '   T=  '+ str(round(t,-2)))
 
 def reset():
-    global Move_log,index,Time_log,time_last,record_index
-    index = []
+    global Move_log,Time_log,hodinky,time_last,record_index,Motors
     Move_log = []
     Time_log = [0,0,0]
     hodinky.reset()
     time_last = 0
-    record_index = 0
+    record_index = 1
 
     Motors[0][0].reset_angle(0)
     Motors[1][0].reset_angle(0)
@@ -104,12 +103,18 @@ def time_info():
         "\n       arm:",Time_log[1],
         "\n        2D:",Time_log[2],
         "\n   remains:", 90*1000 - time_last)
+    
+def update_Time_log(i):
+    global Time_log,t,time_last,hodinky
+    t = hodinky.time()
+    Time_log[i] += t - time_last
+    time_last = t
 
 def pos():
     global Motors
-    print('rotor:',Motors[0][0].angle())
-    print('arm 0:',Motors[1][0].angle())
-    print('arm 1:',Motors[1][1].angle())
+    print('rotor:',Motors[0].angle())
+    print('arm A:',Motors[1].angle())
+    print('arm D:',Motors[2].angle())
 
 def merge():
     global Record_log,record_index,Move_log
@@ -122,58 +127,57 @@ def merge():
     print('merged the this round with rest of the record log')
 
 def log():
+    global Move_log,Motors
     time_info()
     print('\nMove_log=',Move_log,
-        '\n delta arm=', Motors[1][0].angle() - Motors[1][1].angle())
+        '\n delta arm (A-D)=', Motors[1].angle() - Motors[2].angle())
 
 def cls():
     print("\x1b[2J\x1b[H", end="")
 
 # movement funcs
 def manual(i,speed_type, dir):
-    #TODO: do I have to rework this too?
     global hodinky, Motors, v, Ev3
     global Time_log, Move_log, time_last, t, stop
     hodinky.resume()
-            
-    for m in Motors[i]:
-        m.run(v[speed_type][i] * dir)
+
+    Motors[i].run(v[speed_type][i] * dir)
+    if i == 1:
+        Motors[2].run(v[speed_type][2] * dir)
 
     # waiting for stop signal
     stop = input('brake or new cmd:')
-    
-    for m in Motors[i]:
-        m.hold()
+
+    Motors[i].hold()
+    if i == 1:
+        Motors[2].hold()
     
     hodinky.pause()
-
-    t = hodinky.time()
     Ev3.speaker.beep()
 
-    
     # DATA management
-    index = len(Move_log)
-    Time_log[i] += t-time_last
-    Move_log.append({
-            't' :'R',
-            'xy':[Motors[i][0].angle()],
-            'v' :speed_type,
-            'c' : ''
-    })
-
+    p = Move_log[-1]['xy']
+    t = 'R'
+    p[i] = Motors[i].angle()
     if i == 1:
-        Move_log[-1]['t'] = 'A'
-        Move_log[-1]['xy'].append(Motors[i][1].angle())
+        t = 'A'
+        p[2] = Motors[2].angle()
 
+    Move_log.append({
+        't' : t,
+        'xy': p,
+        'v' : speed_type,
+        'c' : ''
+        })
+    update_Time_log(i)
     move_info()
-    time_last = t
 
 def single(i,alpha):
     hodinky.resume()
 
-    Motors[1][i].run_target(
-                v[ 'quick' ][ 1 ], # speed - first coord carries boost values
-                alpha,
+    Motors[1+i].run_target(
+            v[ 'quick' ][ i+1 ],
+            alpha,
     )
     hodinky.pause()
 
@@ -182,22 +186,42 @@ def _2D(coords,speeds = ['fast','fast','fast']):
     global hodinky, Motors, v
 
     hodinky.resume()
-    
-    Motors[0][0].run_target(
-                v[speeds[0]][0],
-                coords[0][0],
-                wait=False
-    )
-    Motors[1][0].run_target(
-                v[speeds[0]][1],
-                coords[1][0],
-                wait=False
-    )
-    Motors[1][1].run_target(
-                v[speeds[0]][1],
-                coords[1][1]
-    )
-    while not Motors[0][0].control.done() or not Motors[1][0].control.done():
+
+    times = []
+    rych = []
+    indexes = [0,1,2]
+    # originalni trvani pohybu
+    for i in indexes:
+        rych.append( v[ speeds[i] ][i] )
+        times.append( coords[i]/rych[i])
+
+    m = times.index(max(times))
+    # adjusting speeds for all to take the same
+    for i in indexes:
+        if i == m:
+            continue
+        rych[i] = coords[i] / times[m]
+
+    # getting rid of the zero value of speed
+    for i in indexes:
+        if rych[i] == 0:
+            indexes.pop(i)
+
+    # running the motors and creating list of motors which havent yet reached their target
+    not_finished = []
+    for i in indexes:
+        Motors[i].run_target(
+                    rych[i],
+                    coords[i],
+                    wait=False
+        )
+        not_finished.append(Motors[i])
+
+    # waiting for the motors to stop
+    while len(not_finished) != 0:
+        for m in not_finished:
+            if m.control.done():
+                not_finished.remove(m)
         wait(CC._2d_delay)
     hodinky.pause()
 
@@ -206,16 +230,16 @@ def angle_arm(cmd):
     global hodinky, Motors, v
 
     hodinky.resume()
-    Motors[1][0].run_target(
-                v[ cmd['v'] ][ 1 ],
-                cmd['xy'][0],
-                wait=False
-    )
-    Motors[1][ -1 ].run_target(
+    Motors[1].run_target(
                 v[ cmd['v'] ][ 1 ],
                 cmd['xy'][1],
+                wait=False
     )
-    while not Motors[1][0].control.done():
+    Motors[2].run_target(
+                v[ cmd['v'] ][ 2 ],
+                cmd['xy'][2],
+    )
+    while not Motors[1].control.done():
         wait(CC.arm_delay)
     hodinky.pause()
 
@@ -224,21 +248,21 @@ def angle_rotor(cmd):
     global hodinky, Motors, v
 
     hodinky.resume()
-    Motors[0][0].run_target(
+    Motors[0].run_target(
                 v[ cmd['v'] ][ 0 ],
                 cmd['xy'][0],
     )
     hodinky.pause()
 
 
-def from_record(index):
+def from_record(i):
     global hodinky, Ev3, Motors, Time_log, Move_log, time_last, t
 
-    if index >= len(Record_log):
+    if i >= len(Record_log):
         print('Whole Record was replayed')
         print(' - no command to do')
         return
-    cmd = Record_log[index]
+    cmd = Record_log[i]
 
     # the MOVEMENT
     typ = cmd['t'] 
@@ -247,20 +271,17 @@ def from_record(index):
     if typ == 'R':
         angle_rotor(cmd)
     if typ == 'D':
-        if type(cmd['v']) == type([]): 
-            _2D(cmd['xy'],cmd['v']) 
-        else:
-            _2D(cmd['xy'])
+        _2D(cmd['xy'],cmd['v']) 
     if typ == 'S':
-        print('this one needs to be remade - index:',index)
+        print('this one needs to be remade - index:',i)
 
     # DATA management
     if True:
         t = hodinky.time()
-        if typ == 'A':
-            Time_log[1] += t-time_last
         if typ == 'R':
             Time_log[0] += t-time_last
+        if typ == 'A':
+            Time_log[1] += t-time_last
         if typ == 'D':
             Time_log[2] += t-time_last
 
@@ -310,7 +331,7 @@ while True:
     wait(CC.safety_delay)
     Ev3.speaker.beep()
     
-    # INPUT
+    ##--##--##--##--##--##--##--##--##- INPUT
     if True:
         if not len(stop):
                 d = input('(ws - ad - x):')
@@ -319,301 +340,278 @@ while True:
             stop = ''
             print('going straight to new command')
 
-    # NO INPUT
-    if d == '': continue
+        # NO INPUT
+        if d == '': continue
 
-    # END of CYCLE
-    if d.lower() == "x":
-        break
 
-    # HELP
-    if d.lower() == 'h':
-        cls()
-        print("""list of keys/keywords in use:
-   x    ... end run & drive back to start
-                ( X ... omits the drive)
-   h    ... print help
-  log   ... show the trajectory log
-   t    ... show the time management data
-   ------------
- reset  ... deletes all the saved movement of this run
-  pos   ... rewrite the robots pos in space
-  home  ... drives back to start
-   ------------
-   l    ... execute previosly saved command
-                (L ... no waiting after each move)
-    + n > 0; = -1  ... number of commands to execute (-1 ... all commands)
-    + i > 0; =  0  ... index of command where to start
-  e,q   ... drives to the n-th checkpoint ahead (q is towards robo)
-    + n > 0  ... number of checkpoints to pass
-                DISSABLED
-   ------------
-  w,s   ... move arm
-                 (W,S ... slowly)
-  a,d   ... rotate arm
-                (A,D ... slowly)
-   ------------
-    missing - pos x edit pos, fix, 2d + c, m
-   ------------
-   Driving speeds:
-    "quick" =""", str(v["quick"]),"""
-    "slow"  =""", str(v["slow"])
-              )
-        a = input('press to clear console:')
-        cls()
-        continue
-    
-    # RESET of MOVEMENT RECORDING
-    if d.lower() == "reset": reset(); continue
-        
-    # LOG of TIME
-    if d.lower() == 't':
-        time_info()
-        continue
-    
-    # LOG of movement
-    if d.lower() == 'log':
-        cls()
-        log()
-        a = input('press to continue (console will be cleared)')
-        cls()
-        continue
-
-    # SHOW current POS
-    if d.lower() == 'pos':
-        pos()
-
-    # REWRITE current POS
-    if d.lower() == 'edit pos':
-        a = int(input("arm A:"))
-        b = int(input("arm D:"))
-        y = int(input("rotor:"))
-
-        Motors[0][0].reset_angle(y)
-        Motors[1][0].reset_angle(a)
-        Motors[1][1].reset_angle(b)
-        continue
-
-    if d.lower() == "home":
-        home()
-        continue
-
-    # MERGE last two moves into one 2D
-    if d.lower() == 'c':
-        print('for now not functional - maybe next time') #TODO: fix
-        continue
-        l = Move_log[-1]
-        ll = Move_log[-2]
-        
-        # one of the moves is using checkpoints or they move the same arm
-        if l[0] == 'P' or ll[0] == 'P' or (l[0] == 'A' and ll[0] == 'A' and l[2] == ll[2]):
-            print('last two moves arent convertable to 2D')
-            continue
-
-        print('collapsing last two moves')
-        print(' - from now on time logs per type of motor are irrelevant')
-
-        Move_log.pop()
-        Move_log.pop()
-
-        if ll[0] == 'D':
-            r = ll[1]
-            a = ll[2]
-        else: # nutne je to 'A'
-            if ll[2] == 0:
-                r = ll[1]
-            else:
-                a = ll[1]
-        
-        if l[0] == 'D':
-            r = l[1]
-            a = l[2]
-        else: # nutne je to 'A'
-            if l[2] == 0:
-                r = l[1]
-            else:
-                a = l[1]
-
-        Move_log.append([
-            'D',
-            r,
-            a,
-            'fast'
-        ])
-
-        print('new log:', Move_log[-1])
-
-    # MERGE with the rest of record log
-    if d.lower() == 'm':
-        merge()
-
-    # add a COMMENT
-    if d[0].lower() in ['-','.']:
-        d = d[1:]
-        Move_log[-1]['c'] = d
-        continue
-
-    # sorting MOVEMENT vars
+    ##--##--##--##--##--##--##--##--##- STATIC FUNCTIONS
     if True:
-            speed_type = 'quick'
-            if d.lower() != d:
-                speed_type = 'slow'
-            # Reverse
-            dir = 1
-            if d[0].lower() in ['s','d','e']:
-                dir = -1
+        # END of CYCLE
+        if d.lower() == "x":
+            break
 
-            i = 0
-            if d.lower() in ['s','w']:
-                i = 1
+        # HELP
+        if d.lower() == 'h':
+            cls()
+            print("""list of keys/keywords in use:
+    x    ... end run & drive back to start
+                    ( X ... omits the drive)
+    h    ... print help
+    log  ... show the trajectory log
+    t    ... show the time management data
+    pos  ... show the robots pos in space
+    m    ... appends the unused moves of the previosly saved log to current log
+    ------------
+    reset ... deletes all the saved movement of this run
+    e     ... rewrite the robots pos in space
+    home  ... drives back to start
+    ------------
+    l    ... execute previosly saved command
+                    (L ... no waiting after each move)
+        + n > 0; = -1  ... number of commands to execute (-1 ... all commands)
+        + i > 0; =  0  ... index of command where to start
+    c    ... combines last two moves into one 2D
+    ------------
+    w,s  ... move arm
+                    (W,S ... slowly)
+    a,d  ... rotate arm
+                    (A,D ... slowly)
+    q    ... moves a single arm to target value
+    r    ... moves the rotor to target value
+    2    ... makes a move with all motors at once
+    ------------
+    Driving speeds:""",)
+            for k in v.keys():
+                print(k,'=',v[k])
 
-    # MOVEMENT - closed loop system
-    if d[0:1].lower() in ['e ','q ']:
-        continue
-        # berem dva znaky aby tam byla i mezera
-        n = int(d[2:]) * dir # dvojtecka kdyby jich bylo vic jak 10
-        checkpoints(n)
-        
-        t = hodinky.time()
-        Time_log[1] += t-time_last
-        Move_log.append([
-                'P',
-                n,
-                1,
-                "quick"
-        ])
-        move_info()
-        time_last = t
-        continue
-
-    # MOVEMENT - both axis of freedom at once
-    if d.lower() == '2d':
-        print('-- position:')
-        pos()
-        print('jednotky:')
-        print('360° rotor:',CC.rot_m)
-        print('  10 cm arm:',CC.arm_m*10)
-        l = input('end coords (rotor arm):').split()
-
-        # check for right input
-        try:
-            r = int(l[0])
-        except:
-            print("rotor target is not convertable to integer:",l[0])
+            stop = input('press to clear console:')
+            cls()
             continue
         
-        try:
-            a = int(l[1])
-        except:
-            print("arm target is not convertable to integer:",l[1])
+        # RESET of MOVEMENT RECORDING
+        if d.lower() == "reset": reset(); continue
+            
+        # LOG of TIME
+        if d.lower() == 't':
+            time_info()
+            continue
+        
+        # LOG of movement
+        if d.lower() == 'log':
+            cls()
+            log()
+            stop = input('press to clear console:')
+            cls()
             continue
 
-        _2D([[r],[a,a]])
+        # SHOW current POS
+        if d.lower() == 'pos':
+            pos()
+            continue
 
-        t = hodinky.time()
-        Time_log[2] += t-time_last
-        time_last = t
-        Move_log.append({
-            't' :'D',
-            'xy':[[r],[a,a]],
-            'v' : 'fast',
-            'c' : ''
-        })
+        # REWRITE current POS
+        if d.lower() == 'e':
+            vstupy = []
+            texty = ["rotor:","arm A:","arm D:"]
+            for i in range(3):
+                a = input(texty[i])
+                try:
+                    vstupy.append(int(a))
+                except:
+                    print("value is not convertable to integer:",a)
+                    continue
+            for i in range(3):
+                Motors[i].reset_angle(vstupy[i])
+            Move_log.append({
+                'xy': vstupy,
+                't': 'POSITION REWRITING',
+                'c': '',
+                'v': ''})
+            continue
 
-        print('-- end position:')
-        pos()
-        continue
+        if d.lower() == "home":
+            home()
+            continue
+
+        # MERGE last two moves into one 2D
+        if d.lower() == 'c':
+            if len(Move_log) < 2:
+                print('Move_log is too short to collapse two movements')
+                continue
+            print('collapsing last two moves')
+            print('-2:', Move_log[-2])
+            print('-1:', Move_log[-1])
+            print(' - time logs per type of movement are now irrelevant')
+
+            # its enough to just remove the second from end and change the last one to 2D + add 2D speed to it
+            Move_log.pop(-2)
+
+            Move_log[-1]['t'] = 'D'
+            Move_log[-1]['v'] = ['fast', 'fast', 'fast']
+            print('new command:', Move_log[-1])
+            continue
+
+        # MERGE with the rest of record log
+        if d.lower() == 'm':
+            merge()
+            continue
+
+        # add a COMMENT
+        if d[0].lower() in ['-','.']:
+            if len(Move_log) < 2:
+                print('Move_log is too short to add comments')
+                continue
+            d += ' '
+            d = d[1:]
+            Move_log[-1]['c'] = d
+            continue
+
     
-    # MOVEMENT - no mechanical stops
-    if d.lower() in ['w','s','a','d']:
-        manual(i,speed_type,dir)
-        continue
+    ##--##--##--##--##--##--##--##--##- MOVEMENT FUNCTIONS
+    if True:
+        # sorting MOVEMENT vars
+        if True:
+                speed_type = 'quick'
+                if d.lower() != d:
+                    speed_type = 'slow'
+                # Reverse
+                dir = 1
+                if d[0].lower() in ['s','d','e']:
+                    dir = -1
 
-    if d.lower() == 'fix':
-        print('out of order - maybe next time') #TODO: fix this
-        continue
-        # print("motor on port",RC.Motors['1'])
-        # print('dir outwards')
+                i = 0
+                if d.lower() in ['s','w']:
+                    i = 1
 
-        # a = input('Trim value:')
-        # try:
-        #     a = int(a)
-        # except:
-        #     print('not convertable to int')
-        #     continue
-        # i = 0
+        # both axis of freedom at once
+        if d[0].lower() in ['2','ě']:
+            print('-- position:')
+            pos()
+            print('jednotky:')
+            print('360° rotor:',CC.rot_m)
+            print('  10 cm arm:',CC.arm_m*10)
 
-        # single(a, i)
+            # choose target values
+            arms = input('arm coords (A D):').split()
+            if len(arms) == 1:
+                arms.append(arms[0])
+            try:
+                for i in range(2):
+                    arms[i] = int(arms[i])
+            except:
+                print("arm target is not convertable to integer:",arms)
+                continue
 
-        # Move_log.append([
-        #     'S',
-        #     a,
-        #     0,
-        #     'quick'
-        # ])
-        # time_last = t
+            r = input('rotor coords:')
+            try:
+                r = int(r)
+            except:
+                print("rotor target is not convertable to integer:",r)
+                continue
+
+            _2D([r]+arms,['fast','fast','fast'])
+
+            update_Time_log(2)
+            Move_log.append({
+                't' :'D',
+                'xy':[r]+arms,
+                'v' : ['fast','fast','fast'],
+                'c' : ''
+            })
+
+            print('-- end position:')
+            pos()
+            continue
         
-    if d.lower() == 'single':
-        a = input('which arm? (A=0, D=1):')
-        try:
-            a = int(a)
-        except:
-            print("invadlid arm value")
+        # MOVEMENT - no mechanical stops
+        if d.lower() in ['w','s','a','d']:
+            manual(i,speed_type,dir)
             continue
 
-        print(Motors[1][a].angle())
-        target = input('target value:')
+        # single arm - target
+        if d.lower() == 'q':
+            i = input('which arm? (A=0, D=1):')
+            try:
+                i = int(i)
+            except:
+                print("invadlid arm value")
+                continue
+
+            print(Motors[1+i].angle())
+            target = input('target value:')
+            try:
+                target = int(target)
+            except:
+                print("invadlid target value")
+                continue
+
+
+            single(i,target)
+            p = Move_log[-1]['xy']
+            p[1+i] = target
+            Move_log.append({
+                't' : 'A',
+                'xy': p,
+                'v' : 'quick',
+                'c' : ''
+                })
+            update_Time_log(1)
+
+        # rotor - target
+        if d.lower() == 'r':
+            print(Motors[0].angle())
+            target = input('target value:')
+            try:
+                target = int(target)
+            except:
+                print("invadlid target value")
+                continue
+
+            p = Move_log[-1]['xy']
+            p[0] = target
+            angle_rotor({'v':'fast','xy':p})
+
+            Move_log.append({
+                't' : 'R',
+                'xy': p,
+                'v' : 'quick',
+                'c' : ''
+                })
+            update_Time_log(0)
         
-        try:
-            target = int(target)
-        except:
-            print("invadlid target value")
-            continue
-        single(a,target)
+        # MOVEMENT - from memory
+        if d[0].lower() == 'l':
+            ask_questions = (d[0].lower() == d[0]) # if "l" is lower case, then it asks questions
 
-        vals = ["DOPLNIT","DOPLNIT"] # TODO: make it automatic + add time log
-        vals[a] = target
-        Move_log.append({
-            't' : 'A',
-            'xy': vals,
-            'v' : 'quick',
-            'c' : ''
-            }) 
-    # MOVEMENT - from memory
-    if d[0].lower() == 'l':
-        ask_questions = (d[0].lower() == d[0]) # if "l" is lower case, then it asks questions
+            vstup = d.split()
+            if len(vstup) >= 2:
+                n = int(vstup[1])
 
-        l = d.split()
-        if len(l) >= 2:
-            n = int(l[1])
-
-            if len(l) > 2:
-                print("new memory index:",int(l[2]) + 1, "old memory index:", record_index + 1)
-                record_index = int(l[2])
-                
-            if n < 0:
-                n = len(Record_log) - record_index
-        else:
-            n = 1
-
-
-        counter = 0
-        MAIN_CLOCK.resume()
-        while True:
-            print('memory index:',record_index+1)
-            from_record(record_index);   record_index += 1
-
-            counter += 1
-            if counter < n:
-                if ask_questions:
-                    stop = input('press for next move (key = end):')
-                    if stop != '':
-                        break
+                if len(vstup) > 2:
+                    print("new memory index:",int(vstup[2]), "old memory index:", record_index)
+                    record_index = int(vstup[2])
+                    
+                if n < 0:
+                    n = len(Record_log) - record_index
             else:
-                break
-        MAIN_CLOCK.pause()
-        print("WHOLE TIME:", MAIN_CLOCK.time())
-        continue
+                n = 1
+
+
+            counter = 0
+            while True:
+                print('memory index:',record_index)
+                from_record(record_index);   record_index += 1
+
+                counter += 1
+                if counter < n:
+                    if ask_questions:
+                        stop = input('press for next move (key = end):')
+                        if stop != '':
+                            break
+                else:
+                    break
+            continue
+
 
 if d.lower() == d:
     home()

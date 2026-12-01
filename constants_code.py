@@ -34,8 +34,8 @@ rot_m = 10400 # degrees of motor coresponding to 360 degs of arm rotation
 arm_m = 1002/60  # degrees of motor coresponding to 60cm TODO:(check) of arm movement / 60 cm of movement
 
 v = {
-        "ultra" : [Ultra['rotor'],Ultra['arm']],
-        "fast" :  [Fast['rotor'], Fast['arm']],
-        "quick" : [Quick['rotor'],Quick['arm']],
-        "slow" :  [Slow['rotor'], Slow['arm']]
+        "ultra" : [ Ultra['rotor'], Ultra['arm'], Ultra['arm']],
+        "fast" :  [ Fast[ 'rotor'], Fast[ 'arm'],  Fast['arm']],
+        "quick" : [ Quick['rotor'], Quick['arm'], Quick['arm']],
+        "slow" :  [ Slow[ 'rotor'], Slow[ 'arm'],  Slow['arm']]
     }

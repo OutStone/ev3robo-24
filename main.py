@@ -11,7 +11,7 @@ import constants_robo as RC
 import constants_code as CC
 
 ##--##--##--## CODE CONSTANTS ##--##--##--##
-import Move_log as M_l
+import Main_Log as M_L
 
 
 ## robo setup
@@ -22,9 +22,7 @@ if True:
     Arm2 = Motor( RC.Motors['2'],positive_direction = Direction.CLOCKWISE )
 
 
-    Motors = [  [Rotor],
-                [Arm1, Arm2]
-    ]
+    Motors = [Rotor, Arm1, Arm2]
 
     Btn_l = 1#TouchSensor(RC.Buttons['l'])
     Btn_r = 2#TouchSensor(RC.Buttons['r'])
@@ -43,115 +41,103 @@ if True:
 
     v = CC.v
     
-    # Move_log = M_l.Move_log
-    Move_log = CC.Move_log
+    Move_log = M_L.Move_log
     record_index = 0
 
 
 def reset():
     hodinky.reset()
-    Motors[0][0].reset_angle(0)
-    Motors[1][0].reset_angle(0)
-    Motors[1][1].reset_angle(0)
+    Motors[0].reset_angle(0)
+    Motors[1].reset_angle(0)
+    Motors[2].reset_angle(0)
 
 ## movement funcs
-def checkpoints(n):
-    global hodinky, Motors, v
-    dir = 1 if n < 0 else -1
-    n = abs(n)
-    reached = [n, n] 
-    now_pressed = [False, False] 
+def angle_arm(cmd):
+    global Motors, v
 
-    # robo starts with already pressed btn -> target number is highered (this btn does not count)
-    for i in [0,1]:
-        if Btns[i].pressed():
-            reached[i] += 1
-    
-    Motors[1][0].run(v["quick"][1] * dir)
-    Motors[1][1].run(v["quick"][1] * dir)
-            
-    while reached[0] + reached[1] != 0:
-        for i in [0,1]:
-            if reached[i] == 0:
-                continue
-                
-            if Btns[i].pressed():
-                if not now_pressed[i]:
-                    now_pressed[i] = True
+    Motors[1].run_target(
+                v[ cmd['v'] ][ 1 ],
+                cmd['xy'][1],
+                wait=False
+    )
+    Motors[2].run_target(
+                v[ cmd['v'] ][ 2 ],
+                cmd['xy'][2],
+    )
+    while not Motors[1].control.done():
+        wait(CC.arm_delay)
 
-                    reached[i] -= 1
-                    if reached[i] == 0:
-                        Motors[1][i].hold()
-            else:
-                if now_pressed[i]: 
-                    now_pressed[i] = False
-        
-        wait(CC.button_delay)
 
-def recorded_angle(cmd):
-    global hodinky, Motors, v
-    i = cmd[2]
+def angle_rotor(cmd):
+    global Motors, v
 
-    if len(Motors[ i ]) > 1:
-        Motors[i][0].run_target(
-                    v[ cmd[3] ][ cmd[2] ], # speed - first coord carries boost values
-                    cmd[1],
+    Motors[0].run_target(
+                v[ cmd['v'] ][ 0 ],
+                cmd['xy'][0],
+    )
+
+
+def _2D(coords,speeds = ['fast','fast','fast']):
+    global Motors, v
+
+    times = []
+    rych = []
+    indexes = [0,1,2]
+    # originalni trvani pohybu
+    for i in indexes:
+        rych.append( v[ speeds[i] ][i] )
+        times.append( coords[i]/rych[i])
+
+    m = times.index(max(times))
+    # adjusting speeds for all to take the same
+    for i in indexes:
+        if i == m:
+            continue
+        rych[i] = coords[i] / times[m]
+
+    # getting rid of the zero value of speed
+    for i in indexes:
+        if rych[i] == 0:
+            indexes.pop(i)
+
+    # running the motors and creating list of motors which havent yet reached their target
+    not_finished = []
+    for i in indexes:
+        Motors[i].run_target(
+                    rych[i],
+                    coords[i],
                     wait=False
         )
-    Motors[i][ -1 ].run_target(         # running the first motor from the end, there are either two or just one motor.  for two it now runs the secodn one (the first one is already running asynchonously) 
-                    v[ cmd[3] ][ cmd[2] ], # speed - first coord carries boost values
-                    cmd[1]
-    )
+        not_finished.append(Motors[i])
 
-def _2D(r,a):
-    global Motors, v
-    
-    Motors[0][0].run_target(
-                v['fast'][0],
-                r,
-                 wait=False
-    )
-    Motors[1][0].run_target(
-                v['fast'][1],
-                a,
-                wait=False
-        )
-    Motors[1][1].run_target(
-                v['fast'][1],
-                a
-    )
-    while abs(Motors[0][0].speed()) > 10: # TODO: nechci tady pridat kontrolu i toho druhyho z ramena?
+    # waiting for the motors to stop
+    while len(not_finished) != 0:
+        for m in not_finished:
+            if m.control.done():
+                not_finished.remove(m)
         wait(CC._2d_delay)
 
-def single(t,i):
-    alpha = Motors[1][i].angle()
-    
-    Motors[1][i].reset_angle(alpha - t)
-    Motors[1][i].run_target(
-                v[ 'quick' ][ 1 ], # speed - first coord carries boost values
-                alpha,
-    )
 
+# STOPPED HERE - TO BE CONTINUED
 def manual(i, dir):
-    global hodinky, Motors, v, Ev3
-            
-    for m in Motors[i]:
-        m.run(v['slow'][i] * dir)
+    global Motors, v, Ev3
 
+    Motors[i].run(v['slow'][i] * dir)
+    if i == 1:
+        Motors[2].run(v['slow'][2] * dir)
+
+    # waiting for stop signal
     while not Button.CENTER in Ev3.buttons.pressed():
         wait(10)
-
-    for m in Motors[i]:
-        m.hold()
+    Motors[i].hold()
+    if i == 1:
+        Motors[2].hold()
 
     while Button.CENTER in Ev3.buttons.pressed():
         wait(10)
 
     wait(50)
-    Ev3.speaker.beep()
     return
-
-
 
 
 Ev3.speaker.beep()
@@ -168,8 +154,8 @@ while not Button.CENTER in Ev3.buttons.pressed():
 
         manual(i,dir)
 
-print('out of setup')
 hodinky.resume()
+print('out of setup')
 reset()
 
 for cmd in Move_log:
@@ -177,14 +163,14 @@ for cmd in Move_log:
     print('cycling')
     
 
-    if cmd[0] == 'A':
-        recorded_angle(cmd)
-    elif cmd[0] == 'P':
-        checkpoints(cmd[1])
-    elif cmd[0] == 'D':
-        _2D(cmd[1],cmd[2])
-    elif cmd[0] == 'S':
-        single(cmd[1],cmd[2])   
+    # the MOVEMENT
+    typ = cmd['t'] 
+    if typ == 'A':
+        angle_arm(cmd)
+    if typ == 'R':
+        angle_rotor(cmd)
+    if typ == 'D':
+        _2D(cmd['xy'],cmd['v']) 
 
     wait(CC.safety_delay) #TODO: maybe shorten?
 
