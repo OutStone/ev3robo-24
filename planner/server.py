@@ -353,7 +353,12 @@ class Handler(BaseHTTPRequestHandler):
                                    "logfiles": list_py_files()})
             if url.path == "/api/logs":
                 path = safe_repo_path(q.get("file", ["Main_Log.py"])[0])
-                return self.reply({"ok": True, "logs": list_logs(path), "calibs": list_calibs(path)})
+                try:
+                    logs, calibs = list_logs(path), list_calibs(path)
+                except (SyntaxError, ValueError, UnicodeDecodeError):
+                    # soubor neni platny python (napr. README ulozene jako .py): nic k nacteni, ne chyba
+                    logs, calibs = {}, {}
+                return self.reply({"ok": True, "logs": logs, "calibs": calibs})
             if url.path == "/api/projects":
                 os.makedirs(PROJECTS, exist_ok=True)
                 names = sorted(f[:-5] for f in os.listdir(PROJECTS) if f.endswith(".json"))

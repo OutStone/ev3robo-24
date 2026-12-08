@@ -39,6 +39,17 @@ Když se notebook na 1,5 s odmlčí, robot sám zastaví. Klávesa Esc nebo tla�
 - Náhled celé trasy pro konkrétní otočené dílky: v záložce Blok zadej 16 čísel ve stejném pořadí, jaké vypíše výběr na kostce.
 - Na kostku: **Log → Uložit → Bloky pro kostku** zapíše `Blocks_log.py`. Na kostce spusť `run_blocks.py`: vybereš otočené dílky, postavíš robota do startu, stisknutím středu se jede.
 
+## Mapy A–D, dělení trasy a start
+
+- **Mapa** (nahoře vedle názvu projektu): A–D. Nastaví rozložení dílků v simulaci a soubory: trasa do `MAPA_X_log.py`, bloky do `MAPA_X_blocks.py`.
+- Na kostce `run_blocks.py` nejdřív nabídne mapy, které na kostce jsou (šipky, střed = OK), pak výběr otočených dílků. Starý `Blocks_log.py` jde vybrat pořád.
+- **Rozdělit na bloky**: vyber bod a stiskni **B** (nebo Blok → Rozdělit). Kroky za bodem jdou do nového bloku, v místě rozdělení vznikne navazovací bod, na který dojedou všechny varianty (standard, otočený A/D, oba).
+- **Načíst bloky zpět**: Log → Načíst log z repa → soubor `MAPA_X_blocks.py` / `Blocks_log.py`, proměnná `BLOCKS` → Nahradit. Načtou se bloky i s variantou otočený A, takže jde upravovat i to, co nahrál někdo jiný.
+- Seznam kroků ukazuje celou trasu, obarvenou podle bloků; mapa má stejné barvy. **Shift+klik** na blok (v seznamu bloků i kroků) = v mapě jen vybrané bloky, klik bez Shiftu = vše.
+- **Bod 0 = start** (nulová poloha motorů). Nástroj **Start** (S) nebo tažení čtverečku 0: klikni, kde na startu stojí čep ramene. Nastaví směr ramene a vysunutí v Kalibraci, Shift = jen směr.
+- **Vysunutí zvlášť** (T): tažení bodu a šipky ↑↓ mění jen vysunutí jednoho ramene (1 = A, 2 = D), úhel rotoru zůstává. Hodí se pro variantu s otočeným dílkem.
+- **Delete** bez vybraného bodu smaže navazovací bod bloku; smazáním posledního kroku bloku zmizí i jeho navazovací bod.
+
 ## Fyzika dílků (v2)
 
 - Záložka **Simulace** projede celou trasu (varianty z náhledu) a spočítá, kam se dílky posunou: tření o podložku, mustr uprostřed, packy L na čepu s pružinou a pevným hrotem. Výpočet běží na pozadí, celá jízda trvá asi 1 s.

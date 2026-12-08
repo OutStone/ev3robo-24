@@ -5,10 +5,13 @@ RUN BLOCKS - jizda poskladana z bloku planneru podle otocenych dilku
 
 Nemeni zadny existujici kod. Pouziva:
   graphics.py      vyber otocenych dilku tlacitky (select_bricks)
-  Blocks_log.py    BLOCKS z planneru (Log -> Uložit -> Bloky pro kostku)
+  MAPA_X_blocks.py BLOCKS z planneru pro mapu X = A/B/C/D (Log -> Uložit -> Bloky pro kostku)
+  Blocks_log.py    stary soubor bez mapy, porad jde vybrat
   constants_*.py   porty a rychlosti
 
 Prubeh:
+  0. Vyberes mapu (sipky, stred = OK). Nabidnou se jen soubory, ktere na kostce jsou;
+     kdyz je jen jeden, vybere se sam.
   1. Na displeji vyberes otocene dilky, stred = hotovo.
   2. Kostka ukaze, ktera varianta pojede v kazdem bloku.
   3. Postav robota do startu (rameno A u zlutomodreho dilku), stred = jed.
@@ -27,8 +30,55 @@ from pybricks.tools import wait, StopWatch
 
 import constants_robo as RC
 import constants_code as CC
-from graphics import select_bricks, ORDER, ev3, LINE
-from Blocks_log import BLOCKS
+from graphics import select_bricks, wait_button, ORDER, ev3, LINE
+
+try:
+    import os
+except ImportError:
+    import uos as os
+
+MAPS = 'ABCD'
+OLD_FILE = 'Blocks_log'
+
+
+def block_files():
+    """Soubory s bloky, ktere na kostce jsou: [(popisek, modul)], mapy A-D a pak stary Blocks_log."""
+    try:
+        here = os.listdir()
+    except Exception:
+        here = None
+    files = [('Mapa ' + m, 'MAPA_%s_blocks' % m) for m in MAPS]
+    files.append(('Blocks_log', OLD_FILE))
+    if here is None:                    # nejde precist slozku: nabidnout vsechno, import pak rekne
+        return files
+    return [f for f in files if f[1] + '.py' in here]
+
+
+def select_map():
+    """Vyber souboru s bloky na displeji; vrati jmeno modulu (napr. 'MAPA_C_blocks')."""
+    files = block_files()
+    if not files:
+        screen(['ZADNE BLOKY!', '', 'nahraj z planneru', 'MAPA_X_blocks.py', '(Bloky pro kostku)'])
+        wait(5000)
+        raise SystemExit
+    if len(files) == 1:
+        return files[0][1]
+    i = 0
+    while True:
+        lines = ['Vyber mapu:', '']
+        for k, f in enumerate(files):
+            lines.append(('> ' if k == i else '  ') + f[0])
+        lines += ['', '^ v zmena, stred OK']
+        screen(lines[:10])
+        button, held = wait_button()
+        if button == Button.CENTER:
+            ev3.speaker.beep(1500, 80)
+            return files[i][1]
+        if button in (Button.UP, Button.LEFT):
+            i = (i - 1) % len(files)
+        elif button in (Button.DOWN, Button.RIGHT):
+            i = (i + 1) % len(files)
+
 
 rotor = Motor(RC.Motors['rotor'], positive_direction=Direction.CLOCKWISE)
 arm1 = Motor(RC.Motors['1'], positive_direction=Direction.CLOCKWISE)
@@ -45,10 +95,10 @@ def variant_key(block, flipped):
     return 'AD' if fa and fd else 'A' if fa else 'D' if fd else 'std'
 
 
-def build_log(flipped):
+def build_log(blocks, flipped):
     """Posklada jeden seznam prikazu z variant vsech bloku. Vrati (log, [(nazev, varianta)])."""
     log, chosen = [], []
-    for b in BLOCKS:
+    for b in blocks:
         k = variant_key(b, flipped)
         log.extend(b[k])
         chosen.append((b['name'], k))
@@ -118,13 +168,16 @@ def wait_center():
 
 
 # ---------------------------------------------------------------- jizda
+blocks_module = select_map()
+blocks = __import__(blocks_module).BLOCKS
+print('Bloky z:', blocks_module)
 flipped = select_bricks()
-log, chosen = build_log(flipped)
+log, chosen = build_log(blocks, flipped)
 print('Otocene:', flipped)
 for name, k in chosen:
     print('  %-10s %s' % (name, k))
 
-first = BLOCKS[0] if BLOCKS else {'pair': None}
+first = blocks[0] if blocks else {'pair': None}
 start = (first.get('start') or {}).get(variant_key(first, flipped), [0, 0, 0])
 shifted = start != [0, 0, 0]
 print('Start:', 'POSUNUTY' if shifted else 'standard', start)

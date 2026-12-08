@@ -104,7 +104,7 @@ function defaultCalib() {
            acc: 2000, over: CONST.safety_delay };
 }
 function defaultProject() {
-  return { version: 3, name: "trasa", calib: defaultCalib(), anchors: [], start: { r: 0, a1: 0, a2: 0 },
+  return { version: 3, name: "trasa", map: "A", calib: defaultCalib(), anchors: [], start: { r: 0, a1: 0, a2: 0 },
            blocks: [newBlock({ name: "Blok 1" })], export: { file: "Main_Log.py", var: "Move_log", format: "dict" } };
 }
 let nextId = 1;
@@ -635,11 +635,11 @@ function blocksText(name, blocks) {
 // ================================================================ import
 /** prevede log (novy i stary format) na kroky trasy */
 let importWarn = new Set();         // upozorneni z posledniho importu
-function importEntries(entries) {
+function importEntries(entries, from) {
   const steps = [];
-  importWarn = new Set();
-  let cur = { ...compiled.editStart };
-  if (P.steps.length && importMode === "append") cur = { ...compiled.states[compiled.states.length - 1] };
+  if (!from) importWarn = new Set();
+  let cur = { ...(from || compiled.editStart) };
+  if (!from && P.steps.length && importMode === "append") cur = { ...compiled.states[compiled.states.length - 1] };
   for (const e of entries) {
     if (Array.isArray(e)) {                       // stary format
       const [t, val, idx, sp, c] = e;
@@ -683,6 +683,7 @@ function restore(json) {
   P.blocks = o.blocks; P.calib = o.calib; P.anchors = o.anchors;
   if (o.start) P.start = o.start;
   if (o.edit) { edit.b = o.edit.b; edit.v = o.edit.v; }
+  viewSet.clear();
   bindSteps();
   sel = Math.min(sel, P.steps.length - 1);
 }
@@ -784,12 +785,15 @@ function renderMap() {
   // drahy obou ramen
   const real = document.getElementById("optReal").checked;
   const show2 = document.getElementById("optArm2").checked;
-  // ostatni bloky trasy (podle nahledu) slabe
+  // ostatni bloky trasy (podle nahledu) slabe, v barve bloku; Shift+klik v seznamu bloku = jen vybrane
   compiled.route.blocks.forEach((rb, bi) => {
-    if (bi === edit.b) return;
+    if (bi === edit.b || !blockShown(bi)) return;
+    h.push(`<g style="--route:${blockColor(bi)}">`);
     if (show2) rb.paths2.forEach((p) => h.push(`<polyline class="p-path p2 other" points="${ptsAttr(p.pts)}"/>`));
     rb.paths1.forEach((p) => h.push(`<polyline class="p-path other" points="${ptsAttr(p.pts)}"/>`));
+    h.push(`</g>`);
   });
+  h.push(`<g style="--route:${blockColor(edit.b)}">`);
   // dojezd upravovaneho bloku na navazovaci bod
   compiled.editRes.paths1.forEach((p, k) => {
     if (!p.junction) return;
@@ -798,7 +802,7 @@ function renderMap() {
   });
   // navazovaci body vsech bloku
   P.blocks.forEach((B, bi) => {
-    if (!B.junction) return;
+    if (!B.junction || !blockShown(bi)) return;
     const E0 = compiled.route.blocks[bi].end, J = { ...B.junction, s: E0.s, s1: E0.s1, s2: E0.s2 };
     for (const arm of show2 ? [2, 1] : [1]) {
       const q = tip(J, arm), r = 1.7;
@@ -821,6 +825,7 @@ function renderMap() {
       h.push(line("p-path" + on, tip(st.from, 1), tip(e, 1)));
     }
   });
+  h.push(`</g>`);
 
   // vybrany bod: carkovana ramena + uchyty krivky
   if (sel >= 0 && compiled.states[sel]) {
@@ -841,10 +846,13 @@ function renderMap() {
 
   // body: start bloku + cil kazdeho kroku pro obe ramena
   const s0 = compiled.editStart, dragStart = edit.b === 0 && edit.v === "one" && P.blocks[0].pair;
+  const dragStart0 = edit.b === 0 && !dragStart;        // start cele trasy: tahnout = smer / vysunuti na startu
   for (const arm of show2 ? [2, 1] : [1]) {
     const q = tip(s0, arm);
+    if (dragStart0) h.push(`<circle class="p-starthit" data-kind="start0" data-arm="${arm}" cx="${q.x}" cy="${q.y}" r="2.4"><title>start trasy, táhni (Shift = jen směr)</title></circle>`);
     if (dragStart) h.push(`<circle class="p-starthit" data-kind="start" data-arm="${arm}" cx="${q.x}" cy="${q.y}" r="2.4"><title>start pro otočený dílek, táhni</title></circle>`);
-    h.push(`<rect class="p-start${arm === 2 ? " p2" : ""}${dragStart ? " movable" : ""}" x="${q.x - 1.2}" y="${q.y - 1.2}" width="2.4" height="2.4"><title>${edit.b ? "začátek bloku" : "start"}, rameno ${arm === 2 ? "D" : "A"}</title></rect>`);
+    if (edit.b === 0) h.push(`<text class="p-num p-zero${arm === 2 ? " p2" : ""}" x="${q.x + 2.1}" y="${q.y - 1.6}">0</text>`);
+    h.push(`<rect class="p-start${arm === 2 ? " p2" : ""}${dragStart || dragStart0 ? " movable" : ""}" x="${q.x - 1.2}" y="${q.y - 1.2}" width="2.4" height="2.4"><title>${edit.b ? "začátek bloku" : "start"}, rameno ${arm === 2 ? "D" : "A"}</title></rect>`);
   }
   for (const arm of show2 ? [2, 1] : [1]) {
     compiled.states.forEach((e, i) => {
@@ -914,6 +922,28 @@ function valsText(s, st) {
   const a = st.a1 === st.a2 ? st.a1 : st.a1 + "/" + st.a2;
   return `r ${st.r}&ensp;a ${a}`;
 }
+// barvy bloku (seznam kroku i mapa) a vyber bloku zobrazenych v mape (Shift+klik)
+const BLOCK_COLORS = ["#1f5fd1", "#e8590c", "#2f9e44", "#ae3ec9", "#c2255c", "#0c8599", "#b08900", "#5f3dc4", "#846358", "#495057"];
+const blockColor = (bi) => BLOCK_COLORS[bi % BLOCK_COLORS.length];
+let viewSet = new Set();                 // indexy bloku; prazdne = v mape vsechny
+const blockShown = (bi) => !viewSet.size || viewSet.has(bi);
+/** Shift+klik na blok (seznam bloku i kroku): pridat / odebrat ho z bloku ukazanych v mape */
+/**
+ * Shift+klik v seznamu bloku i kroku se zpracuje uz pri stisku tlacitka mysi: "click" by se ztratil,
+ * kdyby se seznam mezi stiskem a pustenim prekreslil (simulace, robot, ulozeni).
+ */
+function shiftPick(ev) {
+  const li = ev.target.closest(".block, .step, .step-head");
+  if (!li || li.dataset.zero || ev.target.closest(".vchip, button")) return;
+  ev.preventDefault();                   // zadne oznacovani textu
+  toggleView(+li.dataset.b);
+}
+function toggleView(b) {
+  if (viewSet.has(b)) viewSet.delete(b); else viewSet.add(b);
+  if (viewSet.size && !viewSet.has(edit.b)) { selectBlock(viewSet.has(b) ? b : [...viewSet][0], "std"); }
+  else refresh();
+  toast(viewSet.size ? "V mapě jen bloky " + [...viewSet].sort((x, y) => x - y).map((x) => x + 1).join(", ") + " (klik bez Shiftu = vše)" : "V mapě všechny bloky");
+}
 function renderBlocks() {
   const h = [];
   P.blocks.forEach((B, bi) => {
@@ -923,31 +953,53 @@ function renderBlocks() {
       ? ["std", "one"].map((v) => `<button class="vchip" data-b="${bi}" data-v="${v}" aria-pressed="${on && edit.v === v}">${v === "std" ? "standard" : "otočený A"}${v === "one" && !(B.variants.one || []).length ? " (prázdný)" : ""}</button>`).join("")
         + `<span class="pv" title="Která varianta jede v mapě a v Move_log">jede: ${VARIANT_NAME[rb.key]}</span>`
       : `<span class="pv">společný blok, bez variant</span>`;
-    h.push(`<li class="block${on ? " sel" : ""}" data-b="${bi}">
+    const shown = viewSet.size && blockShown(bi) ? " shown" : viewSet.size ? " hidden-map" : "";
+    h.push(`<li class="block${on ? " sel" : ""}${shown}" data-b="${bi}" style="--bc:${blockColor(bi)}" title="Shift+klik: ukázat v mapě jen vybrané bloky">
       <span class="n">${bi + 1}</span><span class="bn">${esc(B.name)}</span><span class="t">${fmt(rb.T)} s</span>
       <div class="vars">${chips}</div>${warn}</li>`);
   });
+  if (viewSet.size) h.push(`<li class="hint view-all">V mapě jen vybrané bloky. <button class="btn small" id="btnViewAll">Ukázat vše</button></li>`);
   $("blocks").innerHTML = h.join("");
   const B = P.blocks[edit.b];
-  $("stepsTitle").textContent = B.name + (B.pair ? (edit.v === "one" ? ", otočený A" : ", standard") : "");
+  $("stepsTitle").textContent = "Celá trasa, upravuješ " + B.name + (B.pair ? (edit.v === "one" ? ", otočený A" : ", standard") : "");
 }
+/**
+ * Seznam kroku = cela trasa po blocich, obarvena podle bloku. Upravovany blok (a varianta) jsou
+ * P.steps; ostatni bloky ukazuji variantu, ktera jede v trase. Klik na krok jineho bloku ho otevre.
+ */
 function renderList() {
   renderBlocks();
   const ol = document.getElementById("steps"), h = [];
-  if (!P.steps.length) {
-    h.push(`<li class="empty">${edit.v === "one" ? "Varianta pro otočený dílek na rameni A je prázdná, robot by jel standard." : "Blok je prázdný."} Přidej bod kliknutím do hřiště (nástroj <b>Přidat bod</b>), nebo načti log v záložce <b>Log</b>.</li>`);
-  }
-  P.steps.forEach((s, i) => {
-    const st = compiled.states[i], ps = compiled.perStep[i];
-    const cls = "step" + (i === sel ? " sel" : "") + (robot.playing === i && robot.playBlock === edit.b ? " playing" : "");
-    h.push(`<li class="${cls}" data-i="${i}">
+  const stepLi = (s, i, st, ps, bi, v, isSel) => {
+    const cls = "step" + (bi === edit.b ? "" : " other") + (isSel ? " sel" : "") + (robot.playing === i && robot.playBlock === bi ? " playing" : "");
+    return `<li class="${cls}" data-b="${bi}" data-v="${v}" data-i="${i}" style="--bc:${blockColor(bi)}">
       <span class="n">${i + 1}</span>
       <span class="m${s.mode === "raw" ? " raw" : ""}${s.pin ? " pinned" : ""}" title="${s.pin ? "připnutý k mapě" : s.mode === "raw" ? "" : "drží stupně motorů"}">${MODE_TAG[s.mode]}</span>
-      <span class="vals">${valsText(s, st)}</span>
-      <span class="t">${fmt(ps.T)} s</span>
+      <span class="vals">${st ? valsText(s, st) : ""}</span>
+      <span class="t">${ps ? fmt(ps.T) + " s" : ""}</span>
       ${s.c ? `<span class="c">${esc(s.c)}</span>` : ""}
-      ${ps.warn.length ? `<span class="w">${esc(ps.warn[0])}</span>` : ""}
-    </li>`);
+      ${ps && ps.warn.length ? `<span class="w">${esc(ps.warn[0])}</span>` : ""}
+    </li>`;
+  };
+  P.blocks.forEach((B, bi) => {
+    const rb = compiled.route.blocks[bi], cur = bi === edit.b;
+    const v = cur ? edit.v : (rb.base === "one" ? "one" : "std");
+    h.push(`<li class="step-head${cur ? " cur" : ""}" data-b="${bi}" data-v="${v}" style="--bc:${blockColor(bi)}">${bi + 1}. ${esc(B.name)}${B.pair ? (v === "one" ? ", otočený A" : ", standard") : ""}</li>`);
+    if (bi === 0) {                       // bod 0 = start (nulova poloha motoru), posouva se nastrojem Start
+      const s0 = rb.start;
+      h.push(`<li class="step zero" data-zero="1" style="--bc:${blockColor(0)}" title="Start = nulová poloha motorů. Klikni a pak klikni / táhni v mapě (nástroj Start, klávesa S)">
+        <span class="n">0</span><span class="m">START</span>
+        <span class="vals">r ${round(s0.r)}&ensp;a ${round(s0.a1) === round(s0.a2) ? round(s0.a1) : round(s0.a1) + "/" + round(s0.a2)}</span>
+        <span class="t">${fmt(P.calib.th0)}°</span></li>`);
+    }
+    if (cur) {
+      if (!P.steps.length) {
+        h.push(`<li class="empty">${edit.v === "one" ? "Varianta pro otočený dílek na rameni A je prázdná, robot by jel standard." : "Blok je prázdný."} Přidej bod kliknutím do hřiště (nástroj <b>Přidat bod</b>), nebo načti log v záložce <b>Log</b>.</li>`);
+      }
+      P.steps.forEach((s, i) => h.push(stepLi(s, i, compiled.states[i], compiled.perStep[i], bi, v, i === sel)));
+    } else {
+      (B.variants[v] || []).forEach((s, i) => h.push(stepLi(s, i, rb.comp.states[i], rb.comp.perStep[i], bi, v, false)));
+    }
   });
   ol.innerHTML = h.join("");
   document.getElementById("stepCount").textContent = P.steps.length
@@ -1083,9 +1135,31 @@ function targetFromXY(i, x, y, arm = activeArm) {
   const m = fromXY(x, y, arm, prev), a = clampArm(m.a);
   return { r: m.r, ...armsFrom(a, arm, st.a2 - st.a1) };
 }
+/**
+ * Vysunuti zvlast: rameno `arm` bodu i se vysune tak, aby cep byl co nejbliz (x, y) na sve primce.
+ * Rotor (spolecny uhel obou ramen) a druhe rameno zustanou.
+ */
+function trimArmTo(i, x, y, arm) {
+  const s = P.steps[i];
+  if (!s || s.mode === "raw" || s.mode === "R") return;
+  const C = P.calib, st = compiled.states[i], h = rad(armHeading(st, arm));
+  const rho = (x - C.px) * Math.sin(h) - (y - C.py) * Math.cos(h);   // prumet na smer ramene
+  const a = round(clampArm(armMotorFor((rho - C.R0) * C.armM / C.armDir, arm, compiled.perStep[i].from)));
+  setTarget(i, arm === 2 ? { a2: a } : { a1: a }, { push: false });
+}
+let trimMode = false;
+function setTrimMode(on) {
+  trimMode = on;
+  $("toolTrim").setAttribute("aria-pressed", on);
+  toast(on ? "Vysunutí zvlášť: tažení bodu a šipky ↑↓ mění jen rameno " + (activeArm === 2 ? "D" : "A") + ", úhel zůstává" : "Vysunutí zvlášť vypnuto");
+}
 function nudge(dr, da) {
   if (sel < 0) return;
   const st = compiled.states[sel], C = P.calib;
+  if (trimMode && da && !dr) {           // jen aktivni rameno
+    setTarget(sel, activeArm === 2 ? { a2: st.a2 + da * C.armDir } : { a1: st.a1 + da * C.armDir });
+    refresh(); liveFollow(); return;
+  }
   setTarget(sel, { r: st.r + dr * C.rotDir, a1: st.a1 + da * C.armDir, a2: st.a2 + da * C.armDir });
   refresh();
   liveFollow();
@@ -1140,6 +1214,12 @@ svg.addEventListener("pointerdown", (ev) => {
     drag = { kind: "j", arm: +t.dataset.arm || 1, moved: false, start: snapshot() }; svg.setPointerCapture(ev.pointerId);
     showTab("block"); return;
   }
+  if (kind === "start0" || tool === "start") {          // start cele trasy (kalibrace smeru / vysunuti)
+    const arm = kind === "start0" ? (+t.dataset.arm || 1) : activeArm;
+    drag = { kind: "start0", arm, moved: false, start: snapshot() }; svg.setPointerCapture(ev.pointerId);
+    if (tool === "start") { undoStack.push(drag.start); redoStack = []; drag.moved = true; setStartAt(p.x, p.y, arm, ev.shiftKey); refresh(); renderCalib(true); }
+    return;
+  }
   if (tool === "add") { addPointAt(p.x, p.y); return; }
   drag = { kind: "pan", sx: ev.clientX, sy: ev.clientY, v: { ...view }, click: true };
   svg.setPointerCapture(ev.pointerId);
@@ -1157,6 +1237,7 @@ svg.addEventListener("pointermove", (ev) => {
     return;
   }
   if (!drag.moved) { undoStack.push(drag.start); redoStack = []; drag.moved = true; }
+  if (drag.kind === "start0") { setStartAt(p.x, p.y, drag.arm, ev.shiftKey); refresh(); renderCalib(true); return; }
   if (drag.kind === "start") {
     const B = P.blocks[0], m = fromXY(p.x, p.y, drag.arm, startState()), a = round(clampArm(m.a));
     const o = B.startOne || { r: 0, a1: 0, a2: 0 };
@@ -1172,6 +1253,7 @@ svg.addEventListener("pointermove", (ev) => {
   const s = P.steps[drag.i];
   if (drag.kind === "pt") {
     const ca = s.mode === "curve" ? (s.arm || 1) : drag.arm;
+    if (trimMode && s.mode !== "curve") { trimArmTo(drag.i, p.x, p.y, drag.arm); refresh(); return; }
     const before = tip(compiled.states[drag.i], ca);
     setPinXY(drag.i, p.x, p.y, drag.arm);
     compiled = compile();
@@ -1190,6 +1272,7 @@ svg.addEventListener("pointerup", () => {
   if (!drag) return;
   if (drag.kind === "pan" && drag.click && sel >= 0) { sel = -1; refresh(true); }
   if (drag.kind === "pt" && drag.moved) liveFollow();
+  if (drag.kind === "start0" && drag.moved) toast(`Start: směr ramene A ${fmt(P.calib.th0)}°, čep při rameni 0 ${fmt(P.calib.R0, 2)} cm (Kalibrace). Ctrl+Z vrátí`);
   drag = null; svg.classList.remove("panning");
 });
 svg.addEventListener("pointerleave", () => { hover = null; renderReadout(); });
@@ -1219,7 +1302,27 @@ function setTool(t) {
   tool = t;
   $("toolSelect").setAttribute("aria-pressed", t === "select");
   $("toolAdd").setAttribute("aria-pressed", t === "add");
-  svg.classList.toggle("add", t === "add");
+  $("toolStart").setAttribute("aria-pressed", t === "start");
+  svg.classList.toggle("add", t === "add" || t === "start");
+}
+$("toolStart").onclick = () => { setTool("start"); toast("Klikni nebo táhni v mapě, kde na startu stojí čep ramene " + (activeArm === 2 ? "D" : "A") + ". Shift = jen směr"); };
+/**
+ * Start cele trasy z bodu v mape: cep ramene `arm` stoji na startu v (x, y) pri motorech P.start.
+ * Nastavi kalibraci th0 (smer ramene A na startu) a R0 (cep od osy pri rameni 0); keepR = jen smer.
+ * Body pripnute k mape zustanou na miste, body ve stupnich se posunou s robotem.
+ */
+function setStartAt(x, y, arm, keepR) {
+  const C = P.calib;
+  let dx = x - C.px, dy = y - C.py;
+  if (arm === 2) { dx = -dx; dy = -dy; }
+  const d = Math.hypot(dx, dy), rho = Math.sqrt(Math.max(d * d - TOOL_OFF * TOOL_OFF, 0.01));
+  const h = deg(Math.atan2(dx, -dy)) - deg(Math.atan2(TOOL_OFF, rho));
+  const th0 = h - C.rotDir * P.start.r * 360 / C.rotM;
+  C.th0 = +((((th0 % 360) + 360) % 360).toFixed(1));
+  if (!keepR) {
+    const a = arm === 2 ? P.start.a2 : P.start.a1;
+    C.R0 = +(rho - C.armDir * a / C.armM).toFixed(2);
+  }
 }
 function setArm(a) {
   activeArm = a;
@@ -1233,6 +1336,7 @@ $("armD").onclick = () => setArm(2);
 $("optArm2").onchange = () => { if (!$("optArm2").checked && activeArm === 2) setArm(1); else renderMap(); };
 $("toolSelect").onclick = () => setTool("select");
 $("toolAdd").onclick = () => setTool("add");
+$("toolTrim").onclick = () => setTrimMode(!trimMode);
 $("btnFit").onclick = () => { fitView(); renderMap(); };
 $("optReal").onchange = $("optReach").onchange = () => renderMap();
 
@@ -1261,6 +1365,9 @@ document.addEventListener("keydown", (ev) => {
     case "1": setArm(1); break;
     case "2": setArm(2); break;
     case "v": case "V": setTool("select"); break;
+    case "s": case "S": if (!ev.ctrlKey && !ev.metaKey && !ev.altKey) $("toolStart").onclick(); break;
+    case "t": case "T": if (!ev.ctrlKey && !ev.metaKey && !ev.altKey) setTrimMode(!trimMode); break;
+    case "b": case "B": if (!ev.ctrlKey && !ev.metaKey && !ev.altKey) splitBlockAt(); break;
     case "f": case "F": fitView(); renderMap(); break;
     case "[": if (sel > 0) select(sel - 1); break;
     case "]": if (sel < P.steps.length - 1) select(sel + 1); break;
@@ -1277,7 +1384,22 @@ document.addEventListener("keyup", (ev) => {
 });
 
 // ================================================================ seznam: tlacitka
-$("steps").addEventListener("click", (ev) => { const li = ev.target.closest(".step"); if (li) select(+li.dataset.i); });
+// Seznamy reaguji uz na stisk mysi (ne "click"): kdyz se seznam mezi stiskem a pustenim prekresli
+// (simulace, robot, ulozeni), prohlizec by "click" vubec neposlal a klik by se ztratil.
+// "click" s detail === 0 = Enter / mezernik z klavesnice, ten jde dal stejnou cestou.
+function stepsPick(ev) {
+  const li = ev.target.closest(".step, .step-head"); if (!li) return;
+  if (li.dataset.zero) { if (edit.b !== 0) selectBlock(0, "std"); $("toolStart").onclick(); return; }
+  const b = +li.dataset.b, v = li.dataset.v;
+  if (b !== edit.b || v !== edit.v) selectBlock(b, v);
+  if (li.classList.contains("step")) select(+li.dataset.i);
+}
+$("steps").addEventListener("pointerdown", (ev) => {
+  if (ev.button !== 0) return;
+  if (ev.shiftKey) { shiftPick(ev); return; }
+  stepsPick(ev);
+});
+$("steps").addEventListener("click", (ev) => { if (ev.detail === 0) stepsPick(ev); });
 function move(d) {
   const j = sel + d;
   if (sel < 0 || j < 0 || j >= P.steps.length) return;
@@ -1292,9 +1414,17 @@ function duplicate() {
   P.steps.splice(sel + 1, 0, c); sel++; refresh(true);
 }
 function del() {
-  if (sel < 0) return;
+  const B = P.blocks[edit.b];
+  if (sel < 0) {                         // nic vybraneho: smazat navazovaci bod bloku
+    if (!B.junction) return;
+    pushHistory(); B.junction = null; B.jPin = null; refresh(true);
+    toast("Navazovací bod bloku smazán"); return;
+  }
   pushHistory();
   P.steps.splice(sel, 1);
+  // prazdny blok: smazat i navazovaci bod, jinak by v mape zustal bod, ktery nejde vybrat ani smazat
+  const empty = !B.variants.std.length && !(B.variants.one || []).length;
+  if (empty && B.junction) { B.junction = null; B.jPin = null; toast("Blok je prázdný, smazal jsem i jeho navazovací bod"); }
   sel = Math.min(sel, P.steps.length - 1); refresh(true);
 }
 // pripnuti k mape: jeden bod (inspektor) nebo cela trasa
@@ -1401,15 +1531,27 @@ function selectBlock(b, v) {
   sel = -1;
   refresh(true);
 }
-$("blocks").addEventListener("click", (ev) => {
+function blocksPick(ev) {
+  if (ev.target.id === "btnViewAll") { viewSet.clear(); refresh(); return; }
   const chip = ev.target.closest(".vchip");
   if (chip) { selectBlock(+chip.dataset.b, chip.dataset.v); return; }
   const li = ev.target.closest(".block");
-  if (li && +li.dataset.b !== edit.b) selectBlock(+li.dataset.b, "std");
+  if (!li) return;
+  const hadView = viewSet.size > 0;
+  viewSet.clear();
+  if (+li.dataset.b !== edit.b) selectBlock(+li.dataset.b, "std");
+  else if (hadView) refresh();
   showTab("block");
+}
+$("blocks").addEventListener("pointerdown", (ev) => {
+  if (ev.button !== 0) return;
+  if (ev.shiftKey) { shiftPick(ev); return; }
+  blocksPick(ev);
 });
+$("blocks").addEventListener("click", (ev) => { if (ev.detail === 0) blocksPick(ev); });
 function addBlock(o) {
   pushHistory();
+  viewSet.clear();
   const prev = compiled.route.blocks[edit.b];
   const B = newBlock(Object.assign({ name: "Blok " + (P.blocks.length + 1) }, o));
   P.blocks.splice(edit.b + 1, 0, B);
@@ -1417,12 +1559,40 @@ function addBlock(o) {
   if (prev && !P.blocks[edit.b - 1].junction) toast("Předchozí blok nemá navazovací bod, nový blok začne tam, kde skončí jeho kroky");
 }
 $("btnAddBlock").onclick = () => addBlock({});
+/**
+ * Rozdeli standard aktualniho bloku za krokem `sel`: kroky za nim jdou do noveho bloku hned za timto.
+ * Puvodni navazovaci bod (konec bloku) se presune s nimi do noveho bloku. Prvni cast dostane novy
+ * navazovaci bod presne v miste rozdeleni: na nej musi dojet standard i otoceny A (a z nej planner
+ * dopocita otoceny D / oba), takze dalsi blok zacina vzdy ze stejneho mista.
+ */
+function splitBlockAt() {
+  const B = P.blocks[edit.b], std = B.variants.std;
+  if (edit.v !== "std") { toast("Rozdělit jde jen standardní variantu, přepni na standard", true); return; }
+  if (sel < 0 || sel >= std.length - 1) { toast("Vyber bod, za kterým se má blok rozdělit (ne poslední)", true); return; }
+  const st = compiled.states[sel];
+  pushHistory();
+  viewSet.clear();
+  const tail = std.splice(sel + 1);
+  const nb = newBlock({ name: "Blok " + (P.blocks.length + 1), variants: { std: tail, one: [] },
+                        junction: B.junction, jPin: B.jPin, jmode: B.jmode, jv: B.jv });
+  const a = round(st.a1);                 // A i D stejne, jinak prohozene varianty nenavazou
+  B.junction = { r: round(st.r), a1: a, a2: a };
+  B.jPin = { pending: true, arm: 1 };
+  P.blocks.splice(edit.b + 1, 0, nb);
+  const notes = [`Rozděleno: ${std.length} + ${tail.length} bodů, navazovací bod v místě rozdělení`];
+  if (st.a1 !== st.a2) notes.push(`A a D se tam liší, navazovací bod má obě ramena na ${a} (přidá se dojezd)`);
+  if ((B.variants.one || []).length) notes.push("otočený A zůstal v prvním bloku, musí dojet na stejný navazovací bod");
+  toast(notes.join(". "));
+  selectBlock(edit.b + 1, "std");
+}
+$("btnSplitBlock").onclick = splitBlockAt;
 $("btnBlockUp").onclick = () => moveBlock(-1);
 $("btnBlockDown").onclick = () => moveBlock(1);
 function moveBlock(d) {
   const j = edit.b + d;
   if (j < 0 || j >= P.blocks.length) return;
   pushHistory();
+  viewSet.clear();
   [P.blocks[edit.b], P.blocks[j]] = [P.blocks[j], P.blocks[edit.b]];
   selectBlock(j);
 }
@@ -1430,6 +1600,7 @@ $("btnBlockDel").onclick = () => {
   const B = P.blocks[edit.b];
   if ((B.variants.std.length || (B.variants.one || []).length) && !confirm("Smazat blok " + B.name + " i s jeho kroky?")) return;
   pushHistory();
+  viewSet.clear();
   P.blocks.splice(edit.b, 1);
   selectBlock(Math.max(0, edit.b - 1), "std");
 };
@@ -1871,7 +2042,7 @@ $("btnCopy").onclick = async () => {
 };
 document.querySelectorAll("#exKind button").forEach((b) => b.onclick = () => {
   exportKind = b.dataset.kind;
-  $("exFile").value = exportKind === "blocks" ? "Blocks_log.py" : (P.export.file || "Main_Log.py");
+  $("exFile").value = mapFile(exportKind);
   $("exVar").value = exportKind === "blocks" ? "BLOCKS" : (P.export.var || "Move_log");
   renderExport();
 });
@@ -1884,6 +2055,24 @@ $("btnExport").onclick = async () => {
   else toast("Neuloženo: " + r.error, true);
   loadLogList();
 };
+
+// ================================================================ mapa A-D
+/** soubor logu pro aktualni mapu: MAPA_C_log.py (trasa) / MAPA_C_blocks.py (bloky) */
+function mapFile(kind) { return `MAPA_${P.map || "A"}_${kind === "blocks" ? "blocks" : "log"}.py`; }
+function applyMap() {
+  P.map = P.map || "A";
+  $("mapSel").value = P.map;
+  if (SIM && SIM.VARIANTS[P.map]) {
+    simUI.layout = P.map; $("simLayout").value = P.map; simUI.result = null;
+    renderSim(); renderMap();
+  }
+  P.export.file = mapFile("flat");
+  $("exFile").value = mapFile(exportKind);
+  renderExport();
+  const opts = [...$("ioFile").options].map((o) => o.value);
+  if (opts.includes(mapFile("flat"))) { $("ioFile").value = mapFile("flat"); loadLogList(); }
+}
+$("mapSel").onchange = () => { P.map = $("mapSel").value; applyMap(); toast(`Mapa ${P.map}: ukládá se do ${mapFile(exportKind)}`); };
 
 let logCache = {}, calibCache = {};
 async function loadLogList() {
@@ -1910,8 +2099,49 @@ $("ioPick").onchange = async () => {
   $("ioPickName").textContent = "z počítače: " + f.name;
   toast(names.length ? `${f.name}: ${names.length} logů` : `V ${f.name} není žádný log`, !names.length);
 };
+/** log s bloky z exportu "Bloky pro kostku" (BLOCKS): [{name, pair, start?, std: [...], A, D, AD}] */
+const isBlocksLog = (list) => Array.isArray(list) && list.length > 0 &&
+  list.every((b) => b && typeof b === "object" && !Array.isArray(b) && Array.isArray(b.std));
+/**
+ * Nacte BLOCKS zpet do planneru jako bloky: standard = 'std', otoceny A = 'A' (kdyz se lisi).
+ * Otoceny D a oba se z nich zase dopocitaji. Konec standardu = navazovaci bod (export do nej vzdy dojede).
+ */
+function importBlocks(list, calib) {
+  pushHistory();
+  importWarn = new Set();
+  applyCalib(calib);
+  const xyState = (xy) => (Array.isArray(xy) && xy.length === 3 && xy.every(Number.isFinite) ? { r: xy[0], a1: xy[1], a2: xy[2] } : null);
+  const first = list[0], s0 = first.start && xyState(first.start.std);
+  if (s0) P.start = s0;
+  let st = startState();
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  P.blocks = list.map((b, bi) => {
+    const std = importEntries(b.std, st);
+    const sA = bi === 0 && b.start ? xyState(b.start.A) : null;
+    const startOne = sA && !(s0 && sameState(sA, s0)) ? sA : null;
+    const hasOne = Array.isArray(b.A) && b.A.length && !same(b.A, b.std);
+    const one = hasOne ? importEntries(b.A, startOne ? { ...st, ...startOne } : st) : [];
+    const pair = Array.isArray(b.pair) && b.pair.length === 2 ? [...b.pair] : null;
+    const last = std.length ? std[std.length - 1] : st;
+    const junction = pair && round(last.a1) === round(last.a2) ? { r: round(last.r), a1: round(last.a1), a2: round(last.a2) } : null;
+    if (pair && !junction) importWarn.add((b.name || "blok " + (bi + 1)) + ": konec má rozdílné A a D, navazovací bod nenastaven");
+    st = { ...st, r: last.r, a1: last.a1, a2: last.a2 };
+    return newBlock({ name: b.name || "Blok " + (bi + 1), pair, variants: { std, one }, junction,
+                      jPin: junction ? { pending: true, arm: 1 } : null, startOne });
+  });
+  edit.b = 0; edit.v = "std"; sel = -1; viewSet.clear();
+  bindSteps();
+  refresh(true); renderCalib(true);
+  fitView(); renderMap();
+  toast(`Načteno ${P.blocks.length} bloků` + (importWarn.size ? ". Pozor: " + [...importWarn].join("; ") : ""));
+}
 function doImport(entries, mode, calib) {
   if (!entries || !entries.length) { toast("Log je prázdný", true); return; }
+  if (isBlocksLog(entries)) {
+    if (mode !== "replace") { toast("Bloky jde jen načíst místo trasy (Nahradit), ne přidat", true); return; }
+    if (!confirm("Načíst " + entries.length + " bloků? Nahradí všechny bloky v planneru.")) return;
+    importBlocks(entries, calib); return;
+  }
   pushHistory();
   importMode = mode;
   // kalibrace + start ulozene s logem: jen pri nahrazeni trasy v prvnim bloku
@@ -1955,10 +2185,10 @@ function loadProject(o) {
   bindSteps();
   exportFormat = (P.export && P.export.format) || "dict";
   $("projName").value = P.name;
-  $("exFile").value = P.export.file || "Main_Log.py";
   $("exVar").value = P.export.var || "Move_log";
   undoStack = []; redoStack = []; sel = -1;
   refresh(true); renderCalib(true);
+  applyMap();
 }
 $("btnSave").onclick = saveProject;
 $("btnOpen").onclick = async () => {

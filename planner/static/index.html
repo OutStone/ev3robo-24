@@ -12,6 +12,8 @@
 <header class="top">
   <div class="brand">Spinner<span>.</span>planner</div>
   <input class="proj" id="projName" type="text" value="trasa" aria-label="Název projektu" title="Název projektu">
+  <label class="btn small" title="Mapa (rozložení dílků). Ukládá se do MAPA_X_log.py / MAPA_X_blocks.py">Mapa
+    <select id="mapSel"><option>A</option><option>B</option><option>C</option><option>D</option></select></label>
   <button class="btn small" id="btnOpen">Otevřít</button>
   <button class="btn small" id="btnSave" title="Ctrl+S">Uložit projekt</button>
   <div class="budget" title="Odhad času celé trasy proti délce zápasu">
@@ -54,10 +56,12 @@
       <div class="seg" role="group" aria-label="Nástroj">
         <button id="toolSelect" aria-pressed="true" title="Vybrat a táhnout body (V)">Vybrat</button>
         <button id="toolAdd" aria-pressed="false" title="P">Přidat bod</button>
+        <button id="toolStart" aria-pressed="false" title="Klikni nebo táhni v mapě, kde na startu stojí čep ramene (S). Shift = jen směr, vysunutí zůstane">Start</button>
       </div>
       <div class="seg" role="group" aria-label="Rameno, které ovládá klik">
         <button id="armA" aria-pressed="true" title="Klik a tažení míří ramenem A (klávesa 1)"><i class="dot"></i>rameno A</button>
         <button id="armD" aria-pressed="false" title="Klik a tažení míří ramenem D (klávesa 2)"><i class="dot d"></i>rameno D</button>
+        <button id="toolTrim" aria-pressed="false" title="Tažení bodu a šipky ↑↓ mění jen vysunutí jednoho ramene, úhel rotoru zůstává (T)">Vysunutí zvlášť</button>
       </div>
       <label class="check"><input type="checkbox" id="optArm2" checked> ukázat D</label>
       <label class="check"><input type="checkbox" id="optReal" checked> skutečná dráha</label>
@@ -183,6 +187,14 @@
       </div>
       <label class="f">Název<input type="text" id="bName"></label>
       <label class="f">Dvojice dílků<select id="bPair"></select></label>
+
+      <div class="group">
+        <h3>Rozdělit trasu</h3>
+        <div class="hint">Vyber bod v seznamu kroků (klávesa B). Všechno za ním se přesune do nového bloku hned za tímhle. Trasa se nezmění, jen se rozdělí.</div>
+        <div class="row">
+          <button class="btn small" id="btnSplitBlock">Rozdělit blok za vybraným bodem</button>
+        </div>
+      </div>
 
       <div class="group" id="bVarGroup">
         <h3>Varianty</h3>
