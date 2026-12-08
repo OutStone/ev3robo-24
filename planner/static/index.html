@@ -1,0 +1,459 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spinner planner</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 16 16%27%3E%3Ccircle cx=%278%27 cy=%278%27 r=%277%27 fill=%27%231f5fd1%27/%3E%3C/svg%3E">
+</head>
+<body>
+
+<header class="top">
+  <div class="brand">Spinner<span>.</span>planner</div>
+  <input class="proj" id="projName" type="text" value="trasa" aria-label="Název projektu" title="Název projektu">
+  <button class="btn small" id="btnOpen">Otevřít</button>
+  <button class="btn small" id="btnSave" title="Ctrl+S">Uložit projekt</button>
+  <div class="budget" title="Odhad času celé trasy proti délce zápasu">
+    <div class="budget-bar"><div class="budget-fill" id="budgetFill"></div></div>
+    <div class="budget-txt" id="budgetTxt">0,0 s z 90 s</div>
+  </div>
+  <span class="chip" id="chipServer"><i></i><span>server</span></span>
+  <span class="chip" id="chipRobot"><i></i><span>robot odpojen</span></span>
+</header>
+
+<main class="main">
+  <!-- ======================================================== trasa -->
+  <aside class="side left">
+    <div class="side-head">
+      <h2>Bloky</h2>
+      <button class="btn small" id="btnAddBlock" title="Nový blok za vybraným">Přidat blok</button>
+    </div>
+    <ol class="blocks" id="blocks"></ol>
+    <div class="side-head steps-head">
+      <h2 id="stepsTitle">Kroky</h2>
+      <span class="hint" id="stepCount"></span>
+    </div>
+    <ol class="steps" id="steps"></ol>
+    <div class="list-tools">
+      <button class="btn small" id="btnUp" title="Posunout výš">Nahoru</button>
+      <button class="btn small" id="btnDown" title="Posunout níž">Dolů</button>
+      <button class="btn small" id="btnDup" title="Duplikovat (Ctrl+D)">Duplikovat</button>
+      <button class="btn small" id="btnDel" title="Smazat (Delete)">Smazat</button>
+      <button class="btn small" id="btnUndo" title="Zpět (Ctrl+Z)">Zpět</button>
+      <button class="btn small" id="btnRedo" title="Znovu (Ctrl+Y)">Znovu</button>
+      <button class="btn small" id="btnPinAll" title="Připne všechny body všech bloků a variant (i navazovací body) k mapě tam, kde teď jsou. Hodí se po importu logu nebo u starého projektu.">Připnout vše k mapě</button>
+    </div>
+  </aside>
+
+  <!-- ======================================================== mapa -->
+  <section class="stage">
+    <svg id="map" xmlns="http://www.w3.org/2000/svg" aria-label="Mapa hřiště"></svg>
+
+    <div class="tools">
+      <div class="seg" role="group" aria-label="Nástroj">
+        <button id="toolSelect" aria-pressed="true" title="Vybrat a táhnout body (V)">Vybrat</button>
+        <button id="toolAdd" aria-pressed="false" title="P">Přidat bod</button>
+      </div>
+      <div class="seg" role="group" aria-label="Rameno, které ovládá klik">
+        <button id="armA" aria-pressed="true" title="Klik a tažení míří ramenem A (klávesa 1)"><i class="dot"></i>rameno A</button>
+        <button id="armD" aria-pressed="false" title="Klik a tažení míří ramenem D (klávesa 2)"><i class="dot d"></i>rameno D</button>
+      </div>
+      <label class="check"><input type="checkbox" id="optArm2" checked> ukázat D</label>
+      <label class="check"><input type="checkbox" id="optReal" checked> skutečná dráha</label>
+      <label class="check"><input type="checkbox" id="optReach" checked> dosah</label>
+      <button class="btn small" id="btnFit" title="F">Celé hřiště</button>
+    </div>
+
+    <div class="readout" id="readout"></div>
+
+    <div class="simbar" id="simBar" hidden>
+      <button class="btn small" id="simPlay">Přehrát</button>
+      <button class="btn small" id="simSpeed" title="Rychlost přehrávání (video boost): 1× / 2× / 4× / 8×">1×</button>
+      <input type="range" id="simT" min="0" max="0" value="0" aria-label="Čas simulace">
+      <span id="simTl">0,0 s</span>
+      <b id="simScore"></b>
+      <button class="btn small" id="simHide" title="Skrýt simulaci a ukázat start">Skrýt</button>
+    </div>
+
+    <div class="legend">
+      <span><i></i>čep U, rameno A</span>
+      <span><i class="d"></i>čep U, rameno D</span>
+      <span><i class="guide"></i>plánovaná křivka</span>
+      <span><i class="robot"></i>robot naživo</span>
+    </div>
+  </section>
+
+  <!-- ======================================================== inspektor -->
+  <aside class="side right">
+    <nav class="tabs" role="tablist">
+      <button role="tab" data-tab="point" aria-selected="true">Bod</button>
+      <button role="tab" data-tab="block" aria-selected="false">Blok</button>
+      <button role="tab" data-tab="sim" aria-selected="false">Simulace</button>
+      <button role="tab" data-tab="live" aria-selected="false">Robot</button>
+      <button role="tab" data-tab="calib" aria-selected="false">Kalibrace</button>
+      <button role="tab" data-tab="io" aria-selected="false">Log</button>
+    </nav>
+
+    <!-- ---------------------------------------------- BOD -->
+    <section class="pane on" id="pane-point">
+      <div id="pointEmpty" class="empty">
+        Vyber bod v trase nebo na mapě. Nový bod přidáš nástrojem <b>Přidat bod</b> (klávesa <span class="kbd">P</span>) a kliknutím do hřiště.
+      </div>
+      <div id="pointForm" class="group" hidden>
+        <div class="row" style="justify-content:space-between">
+          <h2 id="pointTitle">Bod 1</h2>
+          <span class="hint" id="pointTime"></span>
+        </div>
+
+        <div class="group">
+          <h3>Jak tam dojet</h3>
+          <div class="seg" id="modeSeg" role="group" aria-label="Pohyb">
+            <button data-mode="D" title="Rotor i rameno najednou (příkaz D)">Najednou</button>
+            <button data-mode="RA" title="Nejdřív otočit, pak rameno (R, pak A)">Otočit, pak rameno</button>
+            <button data-mode="AR" title="Nejdřív rameno, pak otočit (A, pak R)">Rameno, pak otočit</button>
+          </div>
+          <div class="seg" id="modeSeg2" role="group" aria-label="Pohyb">
+            <button data-mode="R" title="Jen rotor (příkaz R)">Jen rotor</button>
+            <button data-mode="A" title="Jen rameno (příkaz A)">Jen rameno</button>
+            <button data-mode="curve" title="Křivka rozdělená na krátké příkazy D">Křivka</button>
+          </div>
+          <div class="note warn" id="rawNote" hidden></div>
+        </div>
+
+        <div class="group">
+          <h3>Motory (stupně)</h3>
+          <div class="grid3">
+            <label class="f">Rotor<input type="number" id="fR" step="1"></label>
+            <label class="f">Rameno A<input type="number" id="fA1" step="1"></label>
+            <label class="f">Rameno D<input type="number" id="fA2" step="1"></label>
+          </div>
+          <label class="check"><input type="checkbox" id="fLink" checked> A a D spolu (posun drží rozdíl mezi nimi)</label>
+          <div class="grid2">
+            <label class="f">Krok šipek<input type="number" id="fStep" value="10" min="1" step="1"></label>
+            <div class="hint" style="align-self:end">
+              <span class="kbd">←</span><span class="kbd">→</span> rotor, <span class="kbd">↑</span><span class="kbd">↓</span> rameno ven a dovnitř, se <span class="kbd">Shift</span> 5×, s <span class="kbd">Alt</span> po 1
+            </div>
+          </div>
+        </div>
+
+        <div class="group">
+          <h3>Na hřišti, rameno <span id="armLbl">A</span></h3>
+          <label class="check" title="Připnutý bod drží polohu na mapě. Když změníš kalibraci nebo start, přepočítají se jen stupně motorů. Nepřipnutý bod drží stupně motorů (např. z importu logu).">
+            <input type="checkbox" id="fPin"> připnutý k mapě (při změně kalibrace / startu zůstane na místě)</label>
+          <div class="grid2">
+            <label class="f">x (cm)<input type="number" id="fX" step="0.5"></label>
+            <label class="f">y (cm)<input type="number" id="fY" step="0.5"></label>
+            <label class="f">Úhel (°)<input type="number" id="fTh" step="0.5"></label>
+            <label class="f">Vzdálenost od osy (cm)<input type="number" id="fRho" step="0.5"></label>
+          </div>
+          <div class="note warn" id="limitNote" hidden></div>
+        </div>
+
+        <div class="group">
+          <h3>Rychlost</h3>
+          <select id="fV"></select>
+          <label class="check" id="splitWrap"><input type="checkbox" id="fSplit"> zvlášť pro každý motor</label>
+          <div class="grid3" id="splitRow" hidden>
+            <label class="f">Rotor<select id="fV0"></select></label>
+            <label class="f">A<select id="fV1"></select></label>
+            <label class="f">D<select id="fV2"></select></label>
+          </div>
+          <label class="f" id="curveStepWrap" hidden>Délka jednoho kroku křivky (cm)<input type="number" id="fCurveStep" min="1" step="0.5"></label>
+        </div>
+
+        <label class="f">Komentář do logu<input type="text" id="fC" placeholder="třeba: nabrat T3"></label>
+
+        <div class="row">
+          <button class="btn primary" id="btnGoHere" title="Enter">Jeď sem</button>
+          <button class="btn" id="btnTakeRobot">Vzít polohu robota</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ---------------------------------------------- BLOK -->
+    <section class="pane" id="pane-block">
+      <div class="row" style="justify-content:space-between">
+        <h2 id="blockTitle">Blok</h2>
+        <div class="row">
+          <button class="btn small" id="btnBlockUp">Nahoru</button>
+          <button class="btn small" id="btnBlockDown">Dolů</button>
+          <button class="btn small" id="btnBlockDel">Smazat</button>
+        </div>
+      </div>
+      <label class="f">Název<input type="text" id="bName"></label>
+      <label class="f">Dvojice dílků<select id="bPair"></select></label>
+
+      <div class="group" id="bVarGroup">
+        <h3>Varianty</h3>
+        <div class="note">Kreslíš dvě: <b>standard</b> a <b>otočený A</b> (otočený dílek u ramene A). <b>Otočený D</b> si planner udělá prohozením ramen a <b>oba otočené</b> tak, že rameno D zopakuje pohyb ramene A. Variantu přepneš v seznamu bloků.</div>
+        <label class="f">Která varianta jede v mapě a v Move_log</label>
+        <div class="seg" id="bPreview" role="group" aria-label="Náhled varianty">
+          <button data-pv="std">standard</button>
+          <button data-pv="A">otočený A</button>
+          <button data-pv="D">otočený D</button>
+          <button data-pv="AD">oba</button>
+        </div>
+      </div>
+
+      <div class="group">
+        <h3>Navazovací bod</h3>
+        <div class="hint">Kde blok končí a další začíná. Každá varianta na něj na konci dojede, takže bloky jdou libovolně skládat. V mapě je to kosočtverec, dá se táhnout.</div>
+        <div class="grid2">
+          <label class="f">Rotor<input type="number" id="bJr" step="1"></label>
+          <label class="f">Rameno (A i D)<input type="number" id="bJa" step="1"></label>
+          <label class="f">Jak na něj dojet<select id="bJmode">
+            <option value="D">najednou</option>
+            <option value="RA">otočit, pak rameno</option>
+            <option value="AR">rameno, pak otočit</option>
+          </select></label>
+          <label class="f">Rychlost<select id="bJv"></select></label>
+        </div>
+        <div class="row">
+          <button class="btn small" id="btnJunctionSel">Nastavit z vybraného bodu</button>
+          <button class="btn small" id="btnJunctionClear">Zrušit</button>
+        </div>
+        <div class="note warn" id="blockWarn" hidden></div>
+      </div>
+
+      <div class="group" id="bStartGroup" hidden>
+        <h3>Start pro otočený dílek</h3>
+        <div class="hint">Když je otočený dílek hned v první dvojici, robot může startovat jinde. Zadej, kde stojí start pro <b>otočený A</b>, ve stupních od standardního startu. V mapě ho můžeš táhnout, když upravuješ variantu otočený A tohoto bloku.</div>
+        <div class="grid3">
+          <label class="f">Rotor<input type="number" id="bSr" step="1" placeholder="0"></label>
+          <label class="f">Rameno A<input type="number" id="bSa1" step="1" placeholder="0"></label>
+          <label class="f">Rameno D<input type="number" id="bSa2" step="1" placeholder="0"></label>
+        </div>
+        <div class="row">
+          <button class="btn small" id="btnStartRobot">Vzít polohu robota</button>
+          <button class="btn small" id="btnStartClear">Stejný jako standard</button>
+        </div>
+        <div class="hint" id="bStartInfo"></div>
+      </div>
+
+      <hr class="sep">
+
+      <div class="group">
+        <h3>Otočené dílky (náhled celé trasy)</h3>
+        <label class="f">16 čísel ve stejném pořadí, jaké vypíše výběr na kostce (T1-T4, R1-R4, B4-B1, L4-L1)<input type="text" id="bFlips" maxlength="40" spellcheck="false"></label>
+        <div class="row">
+          <button class="btn small" id="btnFlips">Použít</button>
+          <button class="btn small" id="btnFlipsReset">Nic otočeného</button>
+        </div>
+        <button class="btn" id="btnMakePairs">Vytvořit bloky pro všech 8 dvojic</button>
+      </div>
+    </section>
+
+    <!-- ---------------------------------------------- SIMULACE -->
+    <section class="pane" id="pane-sim">
+      <div class="note warn" id="simNote" hidden>Fyzika se nenačetla. Chybí soubory v planner/static/sim.</div>
+      <div class="group">
+        <h3>Fyzika dílků</h3>
+        <div class="hint">Projede celou trasu (varianty z náhledu) a spočítá, kam se dílky posunou: tření o podložku, mustr uprostřed, packy L na čepu s pružinou. Dílky jsou otočené podle 16 čísel v záložce Blok.</div>
+        <label class="f">Rozložení barev<select id="simLayout"></select></label>
+        <label class="check"><input type="checkbox" id="simSlots" checked> ukázat cílová místa na mustru</label>
+        <div class="row">
+          <button class="btn primary" id="simRun">Simulovat trasu</button>
+          <label class="check"><input type="checkbox" id="simAuto" checked> po každé změně</label>
+        </div>
+        <label class="check"><input type="checkbox" id="simShow" checked> ukázat výsledek v mapě</label>
+        <div class="row">
+          <label class="check"><input type="checkbox" id="simNoise"> náhodné chyby (tření, úhel, rameno), seed</label>
+          <input type="number" id="simSeed" value="1" min="1" style="width:64px">
+        </div>
+      </div>
+      <div class="group">
+        <h3>Výsledek</h3>
+        <div id="simOut"></div>
+      </div>
+    </section>
+
+    <!-- ---------------------------------------------- ROBOT -->
+    <section class="pane" id="pane-live">
+      <div class="group">
+        <h3>Spojení</h3>
+        <label class="f">Adresa kostky (nech prázdné, najde se sama)<input type="text" id="lHost" placeholder="automaticky"></label>
+        <div class="row">
+          <button class="btn primary" id="btnConnect">Připojit</button>
+          <button class="btn" id="btnDisconnect" disabled>Odpojit</button>
+        </div>
+        <div class="note" id="liveNote">Kostku spoj s počítačem stejně jako pro VS Code (Bluetooth nebo USB), spusť na ní <b>planner_live.py</b> a klikni na Připojit. Adresu psát nemusíš.</div>
+      </div>
+
+      <div class="group">
+        <h3>Poloha robota</h3>
+        <div class="livepos">
+          <div><b id="lR">–</b><small>rotor</small></div>
+          <div><b id="lA1">–</b><small>rameno A</small></div>
+          <div><b id="lA2">–</b><small>rameno D</small></div>
+        </div>
+        <div class="row">
+          <button class="btn danger" id="btnStop" title="Esc">STOP</button>
+          <button class="btn" id="btnHome" title="Robot dojede na rotor 0, rameno A 0, rameno D 0 (rychlost doladění)">Domů (0, 0, 0)</button>
+        </div>
+      </div>
+
+      <div class="group">
+        <h3>Jízda</h3>
+        <label class="check"><input type="checkbox" id="lFollow"> doladění naživo: robot jede za každou změnou vybraného bodu</label>
+        <label class="f">Rychlost doladění<select id="lSpeed"></select></label>
+        <div class="row">
+          <button class="btn" id="btnPlaySel">Od vybraného bodu</button>
+          <button class="btn" id="btnPlayBlock">Jen tento blok</button>
+          <button class="btn" id="btnPlayAll">Celou trasu</button>
+        </div>
+        <label class="check"><input type="checkbox" id="lAsk"> po každém kroku čekat na Enter</label>
+      </div>
+
+      <div class="group">
+        <h3>Ruční pohyb (drž tlačítko)</h3>
+        <div class="jog">
+          <button class="btn" data-jog="r" data-dir="-1">Rotor −</button>
+          <button class="btn" data-jog="r" data-dir="1">Rotor +</button>
+          <button class="btn" data-jog="a" data-dir="-1">Rameno −</button>
+          <button class="btn" data-jog="a" data-dir="1">Rameno +</button>
+        </div>
+        <button class="btn" id="btnZero" title="Stejně jako reset() v manual_drive.py; u posunutého startu nastaví jeho hodnoty">Robot je ve startu, nastavit motory</button>
+      </div>
+    </section>
+
+    <!-- ---------------------------------------------- KALIBRACE -->
+    <section class="pane" id="pane-calib">
+      <div class="note">Výchozí hodnoty jsou změřené na robotu a doplněné fitem z videa jízdy. Doladit je můžeš ručně, nebo přiřaď pár bodů, kde robot opravdu stál u dílku, a klikni na <b>Dopočítat</b>. Přiřazuje se rameno vybrané v mapě (A nebo D). Tvar a posun packy je pevně podle simulace (55 mm).</div>
+
+      <div class="group">
+        <h3>Body přiřazené k dílkům</h3>
+        <div class="row">
+          <select id="cBrick" style="width:auto"></select>
+          <button class="btn small" id="btnAnchorSel">vybraný bod</button>
+          <button class="btn small" id="btnAnchorRobot">poloha robota</button>
+        </div>
+        <div class="anchors" id="anchorList"></div>
+        <label class="check"><input type="checkbox" id="cFitArm" checked> dopočítat i stupně ramene na cm</label>
+        <label class="check"><input type="checkbox" id="cFitPivot"> dopočítat i střed otáčení (chce 3 a víc bodů)</label>
+        <button class="btn primary" id="btnFitCalib">Dopočítat kalibraci</button>
+        <div class="hint" id="fitResult"></div>
+      </div>
+
+      <hr class="sep">
+
+      <div class="group">
+        <h3>Osa rotoru na hřišti</h3>
+        <div class="grid2">
+          <label class="f">x (cm)<input type="number" id="cPx" step="0.5"></label>
+          <label class="f">y (cm)<input type="number" id="cPy" step="0.5"></label>
+        </div>
+      </div>
+      <div class="group">
+        <h3>Rotor</h3>
+        <div class="grid2">
+          <label class="f">Směr ramene A na startu (°, 0 = nahoru, po směru hodin; A začíná u žlutomodrého dílku)<input type="number" id="cTh0" step="0.5"></label>
+          <label class="f">Stupně motoru na 360°<input type="number" id="cRotM" step="1"></label>
+          <label class="f">Vůle rotoru celkem (°, mrtvý chod při změně směru)<input type="number" id="cBack" step="0.5" min="0"></label>
+          <label class="f">Rameno na startu ve vůli<select id="cSlack">
+            <option value="1">napřed (ve směru + rotoru)</option>
+            <option value="0">uprostřed</option>
+            <option value="-1">vzadu</option>
+          </select></label>
+        </div>
+        <label class="check"><input type="checkbox" id="cRotDir"> kladný rotor točí proti směru hodinek</label>
+      </div>
+      <div class="group">
+        <h3>Rameno</h3>
+        <div class="grid2">
+          <label class="f">Čep U od osy při rameni 0 (cm)<input type="number" id="cR0" step="0.5"></label>
+          <label class="f">Stupně motoru na 1 cm<input type="number" id="cArmM" step="0.01"></label>
+          <label class="f">Rameno min (°)<input type="number" id="cAMin" step="10"></label>
+          <label class="f">Rameno max (°)<input type="number" id="cAMax" step="10"></label>
+          <label class="f">Vůle ramene celkem (mm, mrtvý chod při změně směru ven / dovnitř; 0 = bez vůle)<input type="number" id="cArmBack" step="0.5" min="0"></label>
+          <label class="f">Ramena na startu ve vůli<select id="cArmSlack">
+            <option value="1">napřed (ve směru + motoru ramene)</option>
+            <option value="0">uprostřed</option>
+            <option value="-1">vzadu</option>
+          </select></label>
+        </div>
+        <label class="check"><input type="checkbox" id="cArmDir"> záporné rameno = ven</label>
+      </div>
+      <div class="group">
+        <h3>Odhad času</h3>
+        <div class="grid2">
+          <label class="f">Zrychlení motorů (°/s²)<input type="number" id="cAcc" step="100"></label>
+          <label class="f">Pauza po příkazu (ms)<input type="number" id="cOver" step="10"></label>
+        </div>
+      </div>
+      <div class="group">
+        <h3>Podklad hřiště</h3>
+        <div class="row">
+          <label class="btn small" for="bgFile">Načíst obrázek</label>
+          <input type="file" id="bgFile" accept="image/*" hidden>
+          <button class="btn small" id="btnBgClear">Odebrat</button>
+        </div>
+        <label class="f">Průhlednost<input type="range" id="bgOpacity" min="0" max="1" step="0.05" value="0.6"></label>
+      </div>
+      <button class="btn" id="btnCalibReset">Vrátit změřené hodnoty</button>
+    </section>
+
+    <!-- ---------------------------------------------- IMPORT / EXPORT -->
+    <section class="pane" id="pane-io">
+      <div class="group">
+        <h3>Načíst log z repa</h3>
+        <div class="grid2">
+          <label class="f">Soubor<select id="ioFile"></select></label>
+          <label class="f">Proměnná<select id="ioVar"></select></label>
+        </div>
+        <div class="row">
+          <button class="btn small" id="btnIoPick" title="Načíst log z libovolného .py souboru v počítači">Vybrat soubor z počítače…</button>
+          <input type="file" id="ioPick" accept=".py,.txt,text/x-python,text/plain" hidden>
+          <span class="hint" id="ioPickName"></span>
+        </div>
+        <div class="row">
+          <button class="btn" id="btnImportReplace">Nahradit trasu</button>
+          <button class="btn" id="btnImportAppend">Přidat na konec</button>
+        </div>
+        <details>
+          <summary class="hint">Vložit log jako text</summary>
+          <textarea id="ioPaste" class="code" style="min-height:90px" placeholder="Move_log= [{'xy': [500], 't': 'R', 'c': '', 'v': 'fast'}, ...]"></textarea>
+          <button class="btn small" id="btnImportPaste">Načíst vložený text</button>
+        </details>
+      </div>
+
+      <hr class="sep">
+
+      <div class="group">
+        <h3>Uložit</h3>
+        <div class="seg" id="exKind" role="group" aria-label="Co uložit">
+          <button data-kind="flat" aria-pressed="true" title="Celá trasa ve variantách z náhledu, pro manual_drive.py">Celá trasa (Move_log)</button>
+          <button data-kind="blocks" aria-pressed="false" title="Všechny bloky se všemi variantami, pro run_blocks.py">Bloky pro kostku</button>
+        </div>
+        <div class="grid2">
+          <label class="f">Soubor<input type="text" id="exFile" value="Main_Log.py"></label>
+          <label class="f">Proměnná<input type="text" id="exVar" value="Move_log"></label>
+        </div>
+        <div class="seg" id="exFormat" role="group" aria-label="Formát">
+          <button data-fmt="dict" aria-pressed="true" title="Formát Main_Log.py, čte manual_drive.py">Nový (manual_drive)</button>
+          <button data-fmt="list" aria-pressed="false" title="Starý formát ['A', 500, 0, 'fast'], čte main.py">Starý (main.py)</button>
+        </div>
+        <div class="row">
+          <button class="btn primary" id="btnExport">Uložit do souboru</button>
+          <button class="btn" id="btnCopy">Kopírovat</button>
+        </div>
+        <div class="hint">Mění jen zvolenou proměnnou, zbytek souboru zůstane. Předchozí verze jde do planner/backups. Bloky pro kostku čte <b>run_blocks.py</b>: na kostce vybereš otočené dílky a on si varianty poskládá sám.</div>
+        <div class="note warn" id="exWarn" hidden></div>
+        <textarea id="exPreview" class="code" readonly spellcheck="false"></textarea>
+      </div>
+    </section>
+  </aside>
+</main>
+
+<dialog id="openDlg">
+  <h2>Otevřít projekt</h2>
+  <div id="openList" class="group" style="margin:12px 0"></div>
+  <div class="row" style="justify-content:flex-end"><button class="btn" id="openClose">Zavřít</button></div>
+</dialog>
+
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="sim/planck.min.js"></script>
+<script src="sim/domino_sim.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

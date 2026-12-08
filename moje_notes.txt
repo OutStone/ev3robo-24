@@ -1,0 +1,9 @@
+python planner/server.py
+http://localhost:8026
+
+RICT CLAUDOVI at prida do toho online planneru tu packu - s volne costomisible dimensions and to show it just when one manualy adds a new move/changes a move so it will pe possible to know how it is oriented in space
+
+krajina posledla tmou - suchy, slitr
+ zacatek 15s konec 45s cca - posledni dulezita slova jsou BUDU NA VEKY SAM
+
+ profesori jdou prvni

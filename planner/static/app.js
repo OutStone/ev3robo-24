@@ -1,0 +1,2189 @@
+/* Spinner planner — logika
+ *
+ * Pravda o kazdem bodu jsou STUPNE MOTORU (rotor r, rameno a1 = motor A, a2 = motor D),
+ * protoze presne to robot dela. Poloha v cm se z nich jen pocita pres kalibraci.
+ *
+ * Kazdy krok trasy ma "mode" = jak se na nej dojede z predchoziho bodu:
+ *   D      rotor i rameno najednou         -> 1x {'t':'D'}
+ *   RA     nejdriv rotor, pak rameno        -> {'t':'R'} + {'t':'A'}
+ *   AR     nejdriv rameno, pak rotor        -> {'t':'A'} + {'t':'R'}
+ *   R      jen rotor (rameno zustava)       -> {'t':'R'}
+ *   A      jen rameno (rotor zustava)       -> {'t':'A'}
+ *   curve  Bezierova krivka v cm, rozsekana na kratke D prikazy
+ *   raw    neznamy prikaz z importu (napr. S) - projde do exportu beze zmeny
+ *
+ * Trasa se sklada z BLOKU. Blok = jedna protejsi dvojice dilku (dilek pro rameno A + protejsi pro D).
+ * Kazdy blok konci na navazovacim bodu, takze varianty jdou libovolne prohazovat:
+ *   std   nikdo neotoceny            - kresli se
+ *   one   otoceny dilek na rameni A  - kresli se ("otoceny A")
+ *   D     otoceny dilek na rameni D  - = "one" s prohozenymi rameny A <-> D (stejny rotor, symetrie)
+ *   AD    oba otocene                - = "one", kde rameno D dela presne to co A (a2 = a1)
+ */
+"use strict";
+
+// ================================================================ konstanty hriste
+// Polovina hriste 1280 x 1720 mm. Mapa je v cm, pocatek vlevo nahore, y dolu
+// (stejna orientace jako obrazek zadani: T nahore, L vlevo).
+const FIELD = { w: 128, h: 172 };
+/** mm od stredu hriste (x doprava, y nahoru) -> cm na mape */
+const mm = (x, y) => ({ x: FIELD.w / 2 + x / 10, y: FIELD.h / 2 - y / 10 });
+const BLACK = { w: 70, h: 112 };                     // cerny obdelnik, uprostred
+const YELLOW = { w: 44, h: 84.5 };                   // zluty obdelnik (zmereno z obrazku, +-1 cm)
+const BRICK = { long: 9.6, short: 3.2 };             // dilek domina (cm)
+
+// pozice dilku z vykresu (mm od stredu). Jmena jako v graphics.py.
+const BRICKS = [];
+[-300, -100, 100, 300].forEach((x, i) => {
+  BRICKS.push({ name: "T" + (i + 1), ...mm(x, 708), vertical: true });
+  BRICKS.push({ name: "B" + (i + 1), ...mm(x, -708), vertical: true });
+});
+[420, 140, -140, -420].forEach((y, i) => {
+  BRICKS.push({ name: "L" + (i + 1), ...mm(-498, y), vertical: false });
+  BRICKS.push({ name: "R" + (i + 1), ...mm(498, y), vertical: false });
+});
+BRICKS.sort((a, b) => a.name.localeCompare(b.name));
+
+// protejsi dilek (stredova soumernost): T1<->B4, L1<->R4 ...
+const OPPOSITE = {};
+for (const b of BRICKS) {
+  const o = BRICKS.find((x) => Math.abs(x.x - (FIELD.w - b.x)) < 0.1 && Math.abs(x.y - (FIELD.h - b.y)) < 0.1);
+  OPPOSITE[b.name] = o.name;
+}
+// poradi 16 cisel z graphics.py (select_bricks): T1-T4, R1-R4, B4-B1, L4-L1
+const ORDER = ["T1", "T2", "T3", "T4", "R1", "R2", "R3", "R4", "B4", "B3", "B2", "B1", "L4", "L3", "L2", "L1"];
+const VARIANT_NAME = { std: "standard", A: "otočený A", D: "otočený D", AD: "oba otočené" };
+
+// ================================================================ fyzika dilku (domino_sim.js, v2)
+// Souradnice simulace: mm od osy rotoru, x doprava, y nahoru, uhly proti hodinkam od +x.
+const SIM = window.DominoSim || null;
+const TOOL_OFF = SIM ? -SIM.TOOL.offset / 10 : 5.5;   // cm, + = po směru hodin (mapa)
+// poradi dilku v simulaci (START_POS): T1-T4, B1-B4, L1-L4, R1-R4
+const SIM_NAMES = ["T1", "T2", "T3", "T4", "B1", "B2", "B3", "B4", "L1", "L2", "L3", "L4", "R1", "R2", "R3", "R4"];
+const PIECE_COL = { B: "#2f6fd6", R: "#e03b3b", G: "#2fa84f", Y: "#f2c40f" };
+/** bod mapy (cm, y dolu) -> mm simulace */
+const toSim = (q) => ({ x: (q.x - FIELD.w / 2) * 10, y: (FIELD.h / 2 - q.y) * 10 });
+const simUI = { layout: "A", slots: true, show: true, result: null, frame: 0, playing: false, running: false,
+                auto: true, speed: 1, pending: null, lastKeys: null, noise: false, seed: 1, stale: false, jobId: 0 };
+
+const MODE_TAG = { D: "2D", RA: "R›A", AR: "A›R", R: "R", A: "A", curve: "křivka", raw: "?" };
+
+// ================================================================ stav aplikace
+let CONST = { v: { ultra: [900, 500], fast: [700, 300], quick: [500, 200], slow: [250, 50] },
+              rot_m: 10400, arm_m: 1002 / 60, safety_delay: 100, game_ms: 90000 };
+let SERVER = false;
+let P = null;                 // projekt
+let sel = -1;                 // vybrany krok (-1 = nic)
+let tool = "select";
+let view = null;              // viewBox {x,y,w,h}
+let compiled = null;          // vysledek compile()
+let hover = null;             // pozice mysi v cm
+let undoStack = [], redoStack = [];
+let exportFormat = "dict";
+let bgImage = null;
+let bgOpacity = 0.6;
+let activeArm = 1;            // ktere rameno ovlada klik a pole x/y: 1 = motor A, 2 = motor D
+const edit = { b: 0, v: "std" };   // upravovany blok a varianta (std / one)
+let exportKind = "flat";      // flat = Move_log cele trasy, blocks = BLOCKS pro run_blocks.py
+const robot = { connected: false, state: null, s: null, timer: null, playing: false, abort: false,
+                follow: false, speed: "quick", waitEnter: null };
+
+/**
+ * Vychozi kalibrace (zmereno tymem 29. 11. + fit z videa):
+ *  - rotor: 10400 st. motoru = pul otacky -> 20800 na 360 deg; kladny rotor = proti hodinkam (video)
+ *  - rameno: 22 cm na 500 st. -> 22,73 st/cm; kladne rameno = ven; cep U 68,8 cm od osy pri rameni 0 (video)
+ *  - rameno A (motor A) zacina u zlutomodreho dilku (R4, vpravo dole) -> smer 134,4 deg
+ *    (0 = nahoru, po smeru hodin); rameno D miri presne naproti
+ *  - cep U 5,8 cm bokem od osy ramene, po smeru hodin (strana z videa)
+ *  - vule rotoru celkem ~9 deg: tolik musi motor otocit pri zmene smeru, nez se ramena pohnou
+ *  - dosah cepu 12-96 cm (video) -> rameno -1291 az 618
+ */
+function defaultCalib() {
+  return { px: FIELD.w / 2, py: FIELD.h / 2, th0: 134.4, rotDir: -1, rotM: 20800, R0: 68.8, armDir: 1,
+           armM: +(500 / 22).toFixed(3), backlash: 9, slack0: 1, aMin: -1291, aMax: 618,
+           armBack: 0, armSlack0: 0,          // vule ramen (mm celkem, 0 = bez vule) a kde je rameno ve vuli na startu
+           acc: 2000, over: CONST.safety_delay };
+}
+function defaultProject() {
+  return { version: 3, name: "trasa", calib: defaultCalib(), anchors: [], start: { r: 0, a1: 0, a2: 0 },
+           blocks: [newBlock({ name: "Blok 1" })], export: { file: "Main_Log.py", var: "Move_log", format: "dict" } };
+}
+let nextId = 1;
+function newBlock(o) {
+  return Object.assign({ id: nextId++, name: "Blok", pair: null, junction: null, jPin: null, jmode: "D", jv: "fast",
+                         preview: "std", startOne: null, variants: { std: [], one: [] } }, o);
+}
+/**
+ * Start jizdy pro variantu prvniho bloku. Pri otocenem dilku muze robot startovat jinde
+ * (startOne = start pro "otoceny A" v souradnicich standardniho startu). Otoceny D = prohozena
+ * ramena, oba = rameno D jako A. Na kostce se motory nastavi na tyto hodnoty misto na 0.
+ */
+function blockStart(B, key) {
+  const o = B.startOne;
+  if (!o || key === "std" || !B.pair) return startState();
+  const st = key === "D" ? { r: o.r, a1: o.a2, a2: o.a1 } : key === "AD" ? { r: o.r, a1: o.a1, a2: o.a1 } : { r: o.r, a1: o.a1, a2: o.a2 };
+  return { ...st, s: sigma0(), s1: armSigma0(), s2: armSigma0() };
+}
+/** P.steps = kroky prave upravovaneho bloku a varianty (stejne pole, ne kopie) */
+function bindSteps() {
+  if (!P.blocks.length) P.blocks.push(newBlock({ name: "Blok 1" }));
+  edit.b = Math.max(0, Math.min(edit.b, P.blocks.length - 1));
+  const B = P.blocks[edit.b];
+  if (!B.pair) edit.v = "std";
+  if (!B.variants[edit.v]) B.variants[edit.v] = [];
+  P.steps = B.variants[edit.v];
+}
+function newStep(o) {
+  // pin = bod pripnuty k mape {x, y (cm), arm, trim (cm)}: motory r/a1/a2 se z nej pri kazdem prepoctu
+  // spocitaji znovu podle kalibrace a predchozi polohy. null = bod drzi stupne motoru (napr. import logu).
+  return Object.assign({ id: nextId++, mode: "D", r: 0, a1: 0, a2: 0, v: "fast", split: null,
+                         c: "", h1: null, h2: null, cstep: 4, raw: null, arm: 1, pin: null }, o);
+}
+
+// ================================================================ geometrie
+const rad = (d) => d * Math.PI / 180;
+const deg = (r) => r * 180 / Math.PI;
+const round = (x) => Math.round(x);
+const fmt = (x, d = 1) => (Math.round(x * 10 ** d) / 10 ** d).toLocaleString("cs-CZ", { minimumFractionDigits: d, maximumFractionDigits: d });
+
+// Robot ma DVE ramena proti sobe: rameno 1 = motor A (a1), rameno 2 = motor D (a2), o 180 deg dal.
+// Na konci ramene je cep U posunuty bokem o TOOL_OFF (cm, + = po smeru hodin) - vzdy podle DominoSim.TOOL, ne z kalibrace.
+// Vule rotoru: hridel ramen (hub) se muze vuci motoru protocit o +-backlash. Stav robota proto
+// nese i s = hub - motor (v motorovych stupnich); pri pohybu motoru hub "zaostava".
+
+/** polovina vule v motorovych stupnich (C.backlash = cela vule ve stupnich na rameni) */
+function bm() { const C = P.calib; return Math.abs(C.backlash) / 2 * C.rotM / 360; }
+/** hub - motor na startu (motorove stupne); +1 = rameno ve vuli napred ve smeru kladneho rotoru */
+function sigma0() { return P.calib.slack0 * bm(); }
+function startState() { return { ...P.start, s: sigma0(), s1: armSigma0(), s2: armSigma0() }; }
+/** poloha hridele ramen v motorovych stupnich */
+function hub(st) { return st.r + (st.s ?? sigma0()); }
+/** vule po pohybu motoru o dr */
+function slackAfter(s, dr) { const B = bm(); return Math.max(-B, Math.min(B, s - dr)); }
+
+// Vule ramen (vysuv dopredu / dozadu): kazde rameno ma vlastni motor a hreben, takze vlastni vuli.
+// Stav robota nese s1 / s2 = skutecne rameno - motor (motorove stupne), stejne jako s u rotoru.
+/** polovina vule ramene v motorovych stupnich (C.armBack = cela vule v mm) */
+function bmA() { const C = P.calib; return Math.abs(C.armBack || 0) / 10 / 2 * C.armM; }
+/** vule ramene na startu: +1 = rameno ve vuli napred (ve smeru + motoru), 0 = uprostred, -1 = vzadu */
+function armSigma0() { return (P.calib.armSlack0 || 0) * bmA(); }
+/** vule ramene po pohybu jeho motoru o da */
+function armSlackAfter(s, da) { const B = bmA(); return Math.max(-B, Math.min(B, (s ?? armSigma0()) - da)); }
+/** skutecna poloha ramene `arm` (motorove stupne v souradnicich kalibrace): motor + vule */
+function armEff(st, arm) {
+  const a = arm === 2 ? st.a2 : st.a1, s = arm === 2 ? st.s2 : st.s1;
+  return a + (s ?? armSigma0()) - armSigma0();
+}
+/** vule vsech motoru po pohybu ze stavu `from` na motory `to` */
+function slacksAfter(from, to) {
+  return { s: slackAfter(from.s ?? sigma0(), to.r - from.r),
+           s1: armSlackAfter(from.s1, to.a1 - from.a1), s2: armSlackAfter(from.s2, to.a2 - from.a2) };
+}
+/** hridel -> smer ramene 1 na mape (deg, 0 = nahoru, po smeru hodin +) */
+function heading(H) { const C = P.calib; return C.th0 + C.rotDir * (H - sigma0()) * 360 / C.rotM; }
+/** stupne motoru ramene -> vzdalenost cepu od osy (cm, bez bocniho posunu) */
+function radius(a) { const C = P.calib; return C.R0 + C.armDir * a / C.armM; }
+/** bod ramene se smerem hArm (deg) a vysunutim rho: {x,y} cep U, {ex,ey} konec ramene */
+function polarXY(hArm, rho) {
+  const C = P.calib, h = rad(hArm), ux = Math.sin(h), uy = -Math.cos(h);
+  return { x: C.px + rho * ux + TOOL_OFF * Math.cos(h), y: C.py + rho * uy + TOOL_OFF * Math.sin(h),
+           ex: C.px + rho * ux, ey: C.py + rho * uy };
+}
+function armXY(H, a, arm) { return polarXY(heading(H) + (arm === 2 ? 180 : 0), radius(a)); }
+/** cep U ramene 1 nebo 2 pro stav robota {r,a1,a2,s,s1,s2} (s vuli rotoru i ramen) */
+function tip(st, arm) { return armXY(hub(st), armEff(st, arm), arm); }
+/** smer ramene `arm` na mape */
+function armHeading(st, arm) { return heading(hub(st)) + (arm === 2 ? 180 : 0); }
+/**
+ * bod na mape -> motory pro rameno `arm`, kdyz robot prijede ze stavu `prev`.
+ * Rotor se vybere nejbliz predchozi poloze a pocita s vuli (motor dojede o vuli dal).
+ */
+function fromXY(x, y, arm, prev) {
+  const C = P.calib;
+  let dx = x - C.px, dy = y - C.py;
+  if (arm === 2) { dx = -dx; dy = -dy; }
+  const d = Math.hypot(dx, dy), rho = Math.sqrt(Math.max(d * d - TOOL_OFF * TOOL_OFF, 0.01));
+  const h = deg(Math.atan2(dx, -dy)) - deg(Math.atan2(TOOL_OFF, rho));
+  let H = sigma0() + (h - C.th0) * C.rotM / (360 * C.rotDir);
+  const Hp = hub(prev);
+  H += Math.round((Hp - H) / C.rotM) * C.rotM;
+  const B = bm();
+  // "rotor se nehybe", kdyz je bod do 1 mm od predchoziho smeru (zaokrouhleni stupnu nesmi spustit vuli)
+  const thr = Math.max(0.5, deg(0.1 / Math.max(rho, 1)) * C.rotM / 360);
+  const r = H > Hp + thr ? H + B : H < Hp - thr ? H - B : prev.r;
+  return { r: round(r), a: armMotorFor((rho - C.R0) * C.armM / C.armDir, arm, prev), H, rho };
+}
+/**
+ * skutecna poloha ramene aPhys -> stupne motoru, kdyz rameno prijede ze stavu `prev`:
+ * motor dojede o vuli ramene dal ve smeru pohybu (jako rotor). Bez vule = aPhys.
+ */
+function armMotorFor(aPhys, arm, prev) {
+  const ap = armEff(prev, arm), BA = bmA(), a0 = armSigma0();
+  if (BA === 0) return aPhys;
+  const thr = Math.max(0.5, 0.1 * P.calib.armM);      // do 1 mm = rameno se nehybe
+  return aPhys > ap + thr ? aPhys + BA + a0 : aPhys < ap - thr ? aPhys - BA + a0 : (arm === 2 ? prev.a2 : prev.a1);
+}
+function clampArm(a) { const C = P.calib; return Math.min(C.aMax, Math.max(C.aMin, a)); }
+
+// ================================================================ body pripnute k mape
+/** rozdil vysunuti druhého ramene oproti rameni `arm` ve stavu st (cm, skutecne polohy) */
+function trimAt(st, arm) { return radius(armEff(st, arm === 1 ? 2 : 1)) - radius(armEff(st, arm)); }
+/** spendlik z polohy robota: kde je cep ramene `arm` na mape + rozdil ramen */
+function pinFrom(st, arm) { const q = tip(st, arm); return { x: q.x, y: q.y, arm, trim: trimAt(st, arm) }; }
+/**
+ * spendlik -> motory pri prijezdu ze stavu prev (pres aktualni kalibraci, s vuli rotoru i ramen).
+ * Vrati {r, a1, a2, out}; out = rameno muselo byt omezeno na dosah.
+ */
+function resolvePin(p, prev) {
+  const C = P.calib, m = fromXY(p.x, p.y, p.arm, prev);
+  const act = clampArm(m.a), aPhys = (m.rho - C.R0) * C.armM / C.armDir;
+  const other = p.arm === 1 ? 2 : 1;
+  const oth = clampArm(armMotorFor(aPhys + (p.trim || 0) * C.armM / C.armDir, other, prev));
+  const a1 = round(p.arm === 1 ? act : oth), a2 = round(p.arm === 1 ? oth : act);
+  return { r: m.r, a1, a2, out: act !== m.a };
+}
+/**
+ * Navazovaci body pripnute k mape (B.jPin): prepocitaji se jednou pro vsechny varianty, po trase
+ * ze samych standardnich variant, aby na ne vsechny varianty dojely na stejne stupne motoru.
+ */
+function resolveJunctions() {
+  let st = startState();
+  P.blocks.forEach((B) => {
+    const end = compileSteps(B.variants.std || [], st).end;
+    if (B.junction && B.jPin) {
+      if (B.jPin.pending) {                           // zmena ve stupnich (pole, tlacitko) -> prepinout na novou polohu
+        const J = B.junction;
+        B.jPin = pinFrom({ ...J, ...slacksAfter(end, J) }, B.jPin.arm || 1);
+      } else {
+        const arm = B.jPin.arm || 1, q = tip(end, arm);
+        if (Math.hypot(q.x - B.jPin.x, q.y - B.jPin.y) < 0.15) {
+          // konec standardu uz na navazovacim bodu stoji (do 1,5 mm, zaokrouhleni stupnu): prevzit jeho
+          // motory, jinak by se kvuli prahu vule rotor "dojel" o celou vuli jinam
+          const a = round(arm === 2 ? end.a2 : end.a1);
+          B.junction = { r: round(end.r), a1: a, a2: a };
+        } else {
+          const m = fromXY(B.jPin.x, B.jPin.y, arm, end), a = round(clampArm(m.a));
+          B.junction = { r: m.r, a1: a, a2: a };    // A i D stejne (kvuli prohazovani ramen)
+        }
+      }
+    }
+    st = B.junction ? { ...B.junction, ...slacksAfter(end, B.junction) } : end;
+  });
+}
+/** a pro rameno arm -> {a1,a2} se zachovanim rozdilu trim = a2 - a1 */
+function armsFrom(a, arm, trim) { return arm === 2 ? { a1: a - trim, a2: a } : { a1: a, a2: a + trim }; }
+
+// ================================================================ rychlosti a cas
+function speedNames() { return Object.keys(CONST.v); }
+/** [rotor, A, D] v deg/s pro krok */
+function speedVals(s) {
+  const n = s.split || [s.v, s.v, s.v];
+  const g = (name, i) => (CONST.v[name] || CONST.v.fast)[i];
+  return [g(n[0], 0), g(n[1], 1), g(n[2], 1)];
+}
+/** lichobeznikovy profil: vrati {T, at(t)->ujeta draha} */
+function profile(d, v, A) {
+  d = Math.abs(d);
+  if (d < 0.5 || v <= 0) return { T: 0, at: () => d };
+  if (d >= v * v / A) {
+    const ta = v / A, T = d / v + ta;
+    return { T, at: (t) => t <= 0 ? 0 : t >= T ? d : t < ta ? 0.5 * A * t * t
+             : t < T - ta ? 0.5 * A * ta * ta + v * (t - ta) : d - 0.5 * A * (T - t) ** 2 };
+  }
+  const tp = Math.sqrt(d / A), T = 2 * tp;
+  return { T, at: (t) => t <= 0 ? 0 : t >= T ? d : t < tp ? 0.5 * A * t * t : d - 0.5 * A * (T - t) ** 2 };
+}
+/**
+ * Plynuly 2D pohyb (prikaz D, stejne jako _2D v main.py): motor s nejdelsim pohybem jede svou
+ * rychlosti, ostatni se zpomali tak, aby vsechny dojely na cil najednou.
+ * Motor, ktery se nehybe, si necha puvodni rychlost (na kostce stejne nic neudela).
+ */
+function syncV(from, to, V) {
+  const d = [to.r - from.r, to.a1 - from.a1, to.a2 - from.a2].map(Math.abs);
+  const T = Math.max(...d.map((x, i) => (V[i] > 0 ? x / V[i] : 0)));
+  if (!(T > 0)) return [...V];
+  return d.map((x, i) => (x < 0.5 ? V[i] : x / T));
+}
+/** simulace jednoho prikazu: drahy cepu obou ramen, cas a vule na konci (t = "D" -> plynuly 2D) */
+function simulate(from, to, V, t) {
+  if (t === "D") V = syncV(from, to, V);
+  const A = P.calib.acc;
+  const pr = profile(to.r - from.r, V[0], A), p1 = profile(to.a1 - from.a1, V[1], A), p2 = profile(to.a2 - from.a2, V[2], A);
+  const T = Math.max(pr.T, p1.T, p2.T);
+  const n = Math.max(2, Math.min(80, Math.ceil(Math.abs(to.r - from.r) / 80) + 8));
+  const pts1 = [], pts2 = [];
+  const sg = (x) => (x < 0 ? -1 : 1);
+  let s = from.s ?? sigma0(), lastR = from.r;
+  let s1 = from.s1 ?? armSigma0(), s2 = from.s2 ?? armSigma0(), last1 = from.a1, last2 = from.a2;
+  for (let i = 0; i <= n; i++) {
+    const t = T * i / n;
+    const r = from.r + sg(to.r - from.r) * pr.at(t);
+    s = slackAfter(s, r - lastR); lastR = r;
+    const a1 = from.a1 + sg(to.a1 - from.a1) * p1.at(t), a2 = from.a2 + sg(to.a2 - from.a2) * p2.at(t);
+    s1 = armSlackAfter(s1, a1 - last1); last1 = a1;
+    s2 = armSlackAfter(s2, a2 - last2); last2 = a2;
+    const st = { r, s, a1, a2, s1, s2 };
+    pts1.push(tip(st, 1)); pts2.push(tip(st, 2));
+  }
+  return { pts1, pts2, T, s, s1, s2 };
+}
+
+// ================================================================ krivky
+function bez(p0, p1, p2, p3, t) {
+  const u = 1 - t;
+  return { x: u * u * u * p0.x + 3 * u * u * t * p1.x + 3 * u * t * t * p2.x + t * t * t * p3.x,
+           y: u * u * u * p0.y + 3 * u * u * t * p1.y + 3 * u * t * t * p2.y + t * t * t * p3.y };
+}
+function bezLen(p0, p1, p2, p3) {
+  let L = 0, last = p0;
+  for (let i = 1; i <= 30; i++) { const q = bez(p0, p1, p2, p3, i / 30); L += Math.hypot(q.x - last.x, q.y - last.y); last = q; }
+  return L;
+}
+function ensureHandles(s, A, B) {
+  if (!s.h1) s.h1 = { x: A.x + (B.x - A.x) / 3, y: A.y + (B.y - A.y) / 3 };
+  if (!s.h2) s.h2 = { x: A.x + (B.x - A.x) * 2 / 3, y: A.y + (B.y - A.y) * 2 / 3 };
+}
+
+// ================================================================ preklad trasy na prikazy
+/**
+ * Projde celou trasu: stav robota po kazdem kroku, prikazy logu, simulovane drahy a casy.
+ * Kroky R/A si dopocitaji zamcene hodnoty z predchoziho bodu (at inspektor ukazuje pravdu).
+ */
+function compileSteps(steps, start) {
+  const C = P.calib;
+  let cur = { ...start };
+  const out = { states: [], cmds: [], perStep: [], total: 0, warnings: [] };
+
+  steps.forEach((s, i) => {
+    const prev = { ...cur };
+    const V = speedVals(s);
+    const vOut = s.split ? [...s.split] : s.v;
+    const step = { cmds: [], paths: [], paths2: [], T: 0, warn: [], from: prev };
+
+    // bod pripnuty k mape: motory spocitat z polohy na mape (kalibrace / start se mohly zmenit)
+    if (s.pin && !s.pin.pending && s.mode !== "raw") {
+      const q = resolvePin(s.pin, prev);
+      s.r = q.r; s.a1 = q.a1; s.a2 = q.a2;
+      if (q.out) step.warn.push("bod na mapě je mimo dosah ramene, rameno je omezené");
+    }
+    if (s.mode === "R") { s.a1 = prev.a1; s.a2 = prev.a2; }
+    if (s.mode === "A") { s.r = prev.r; }
+
+    const tgt = { r: s.r, a1: s.a1, a2: s.a2 };
+    const push = (t, to) => {
+      const sim = simulate(cur, to, V, t);
+      const T = sim.T + C.over / 1000;
+      const cmd = { step: i, t, to: { r: to.r, a1: to.a1, a2: to.a2 }, V, vname: s.v,
+                    vsplit: s.split ? [...s.split] : null, c: "", T };
+      cmd.entry = entryFor(cmd);
+      step.cmds.push(cmd); out.cmds.push(cmd);
+      step.paths.push(sim.pts1); step.paths2.push(sim.pts2); step.T += T;
+      cur = { r: to.r, a1: to.a1, a2: to.a2, s: sim.s, s1: sim.s1, s2: sim.s2 };
+    };
+
+    switch (s.mode) {
+      case "D": push("D", tgt); break;
+      case "R": push("R", { ...prev, r: tgt.r }); break;
+      case "A": push("A", { ...prev, a1: tgt.a1, a2: tgt.a2 }); break;
+      case "RA": push("R", { ...prev, r: tgt.r }); push("A", tgt); break;
+      case "AR": push("A", { ...prev, a1: tgt.a1, a2: tgt.a2 }); push("R", tgt); break;
+      case "curve": {
+        const arm = s.arm || 1;
+        const A = tip(prev, arm), B = tip({ ...tgt, ...slacksAfter(prev, tgt) }, arm);
+        ensureHandles(s, A, B);
+        const n = Math.max(2, Math.ceil(bezLen(A, s.h1, s.h2, B) / Math.max(0.5, s.cstep || 4)));
+        const t0 = prev.a2 - prev.a1, t1 = tgt.a2 - tgt.a1;
+        for (let k = 1; k < n; k++) {
+          const q = bez(A, s.h1, s.h2, B, k / n);
+          const m = fromXY(q.x, q.y, arm, cur);
+          const a = clampArm(m.a);
+          if (a !== m.a) step.warn.push("křivka vede mimo dosah ramene");
+          const am = armsFrom(a, arm, t0 + (t1 - t0) * k / n);
+          push("D", { r: m.r, a1: round(am.a1), a2: round(am.a2) });
+        }
+        push("D", tgt);
+        step.curve = { A, B, h1: s.h1, h2: s.h2 };
+        break;
+      }
+      case "raw": {
+        const cmd = { step: i, t: "raw", to: { ...cur }, V, entry: s.raw, T: C.over / 1000, raw: true };
+        step.cmds.push(cmd); out.cmds.push(cmd); step.T += cmd.T;
+        step.warn.push("tenhle příkaz planner neumí zobrazit, do logu projde beze změny");
+        break;
+      }
+    }
+    if (step.cmds.length && s.c && s.mode !== "raw") {
+      step.cmds[0].c = s.c; step.cmds[0].entry = entryFor(step.cmds[0]);
+    }
+    if (s.mode !== "raw" && [cur.a1, cur.a2].some((a) => a < C.aMin - 0.5 || a > C.aMax + 0.5))
+      step.warn.push("rameno mimo dosah (" + C.aMin + " až " + C.aMax + ")");
+    step.warn = [...new Set(step.warn)];
+    // pripnuty bod upraveny ve stupnich (sipky, pole motoru, robot): prepinout na mapu tam, kde ted skoncil
+    if (s.pin && s.pin.pending && s.mode !== "raw") s.pin = pinFrom(cur, s.pin.arm || 1);
+    out.states.push({ ...cur });
+    out.perStep.push(step);
+    out.total += step.T;
+  });
+  out.end = cur;
+  return out;
+}
+
+/** prikaz -> polozka logu (format Main_Log.py) */
+function entryFor(c) {
+  if (c.raw) return c.entry;
+  // xy = [rotor, A, D] = cil VSECH motoru (i tech, ktere se v prikazu nehybou)
+  // R = jen rotor, A = jen ramena, D = vse najednou (plynule, viz syncV)
+  const xy = [round(c.to.r), round(c.to.a1), round(c.to.a2)];
+  return { xy, t: c.t, c: c.c || "", v: (c.t === "D" && c.vsplit) || c.vname };
+}
+const sameState = (a, b) => Math.abs(a.r - b.r) < 1 && Math.abs(a.a1 - b.a1) < 1 && Math.abs(a.a2 - b.a2) < 1;
+
+/**
+ * Prikazy jednoho bloku pro variantu key (std / A / D / AD) od stavu start,
+ * vcetne dojezdu na navazovaci bod. Drahy a casy se po uprave prikazu znovu nasimuluji.
+ */
+function blockCmds(B, key, start) {
+  const C = P.calib, warn = [];
+  let base = key === "std" ? "std" : "one";
+  if (base === "one" && !(B.variants.one || []).length) {
+    warn.push("varianta pro otočený dílek je prázdná, jede standard");
+    base = "std";
+  }
+  const comp = compileSteps(B.variants[base] || [], start);
+  let cmds = comp.cmds.map((c) => ({ ...c, to: { ...c.to }, V: [...c.V], vsplit: c.vsplit ? [...c.vsplit] : null }));
+  if (base === "one" && key === "D") {          // otoceny dilek je u ramene D: prohodit ramena
+    for (const c of cmds) {
+      if (c.raw) { warn.push("neznámý příkaz se nedá prohodit, jde beze změny"); continue; }
+      c.to = { r: c.to.r, a1: c.to.a2, a2: c.to.a1 };
+      c.V = [c.V[0], c.V[2], c.V[1]];
+      if (c.vsplit) c.vsplit = [c.vsplit[0], c.vsplit[2], c.vsplit[1]];
+    }
+  }
+  if (base === "one" && key === "AD") {         // oba otocene: rameno D kopiruje rameno A
+    for (const c of cmds) {
+      if (c.raw) continue;
+      c.to = { ...c.to, a2: c.to.a1 };
+      c.V = [c.V[0], c.V[1], c.V[1]];
+      if (c.vsplit) c.vsplit = [c.vsplit[0], c.vsplit[1], c.vsplit[1]];
+    }
+  }
+  // dojezd na navazovaci bod
+  const endOf = () => { const l = [...cmds].reverse().find((c) => !c.raw); return l ? l.to : start; };
+  if (B.junction) {
+    const J = { r: round(B.junction.r), a1: round(B.junction.a1), a2: round(B.junction.a2) }, e = endOf();
+    if (!sameState(e, J)) {
+      const V = speedVals({ v: B.jv, split: null });
+      const mk = (t, to) => ({ t, to, V, vname: B.jv, vsplit: null, c: "", junction: true });
+      if (B.jmode === "RA") cmds.push(mk("R", { ...e, r: J.r }), mk("A", J));
+      else if (B.jmode === "AR") cmds.push(mk("A", { ...e, a1: J.a1, a2: J.a2 }), mk("R", J));
+      else cmds.push(mk("D", J));
+    }
+    if (J.a1 !== J.a2) warn.push("navazovací bod má rozdílné A a D, prohozené varianty pak nenavážou");
+  } else if (B.pair) warn.push("blok nemá navazovací bod");
+  // znovu nasimulovat
+  let cur = { ...start };
+  const paths1 = [], paths2 = [];
+  let T = 0;
+  for (const c of cmds) {
+    if (c.raw) { c.T = C.over / 1000; T += c.T; continue; }
+    const to = c.t === "R" ? { ...cur, r: c.to.r } : c.t === "A" ? { ...cur, a1: c.to.a1, a2: c.to.a2 } : c.to;
+    const sim = simulate(cur, to, c.V, c.t);
+    c.T = sim.T + C.over / 1000; T += c.T;
+    paths1.push({ pts: sim.pts1, junction: !!c.junction }); paths2.push({ pts: sim.pts2, junction: !!c.junction });
+    cur = { r: to.r, a1: to.a1, a2: to.a2, s: sim.s, s1: sim.s1, s2: sim.s2 };
+    c.to = { r: to.r, a1: to.a1, a2: to.a2 };     // xy v logu = cil vsech motoru
+    c.entry = entryFor(c);
+  }
+  return { cmds, paths1, paths2, T, end: cur, start, warn, base, comp };
+}
+
+/** cela trasa: bloky za sebou, kazdy ve variante z nahledu (B.preview) */
+function compileRoute() {
+  let st = startState();
+  const out = { blocks: [], cmds: [], total: 0 };
+  P.blocks.forEach((B, bi) => {
+    const key = B.pair ? (B.preview || "std") : "std";
+    if (bi === 0) st = blockStart(B, key);
+    const r = blockCmds(B, key, st);
+    r.key = key;
+    r.cmds.forEach((c) => { c.block = bi; out.cmds.push(c); });
+    out.blocks.push(r);
+    out.total += r.T;
+    st = r.end;
+  });
+  out.end = st;
+  return out;
+}
+
+/** hlavni preklad: cela trasa + kroky upravovaneho bloku */
+function compile() {
+  resolveJunctions();                                 // navazovaci body pripnute k mape -> stupne motoru
+  const route = compileRoute();
+  const B = P.blocks[edit.b], key = edit.v === "one" ? "A" : "std";
+  const start = edit.b === 0 ? blockStart(B, key) : route.blocks[edit.b].start;
+  const out = compileSteps(P.steps, start);
+  out.route = route;
+  out.editStart = start;
+  out.editRes = blockCmds(B, key, start);
+  out.total = route.total;
+  return out;
+}
+
+/** dict -> starý formát main.py ['A', hodnota, motor, rychlost, komentar] */
+function toOldFormat(entries, warn) {
+  const out = [];
+  const speed = (v) => (Array.isArray(v) ? v[0] : v);
+  for (const e of entries) {
+    if (Array.isArray(e)) { out.push(e); continue; }
+    const c = e.c ? [e.c] : [];
+    const [r, a1, a2] = e.xy || [];               // novy format: xy = [rotor, A, D]
+    if (e.t === "R") out.push(["A", r, 0, speed(e.v), ...c]);
+    else if (e.t === "A") {
+      if (a1 !== a2) warn.add("starý formát neumí rozdílné A a D, použije se A");
+      out.push(["A", a1, 1, speed(e.v), ...c]);
+    } else if (e.t === "D") {
+      if (a1 !== a2) warn.add("starý formát neumí rozdílné A a D, použije se A");
+      if (Array.isArray(e.v)) warn.add("starý formát neumí rychlost zvlášť pro motory, použije se rychlost rotoru");
+      out.push(["D", r, a1, speed(e.v), ...c]);
+    } else warn.add("příkaz '" + e.t + "' se do starého formátu nedá převést, vynechán");
+  }
+  return out;
+}
+
+/** vypise hodnotu jako python repr (stejne jako server pri ukladani) */
+function pyRepr(v) {
+  if (v === null || v === undefined) return "None";
+  if (typeof v === "boolean") return v ? "True" : "False";
+  if (typeof v === "number") return Number.isInteger(v) ? String(v) : String(v);
+  if (typeof v === "string") {             // stejne jako python repr()
+    const t = v.replace(/\\/g, "\\\\");
+    if (v.includes("'") && !v.includes('"')) return '"' + t + '"';
+    return "'" + t.replace(/'/g, "\\'") + "'";
+  }
+  if (Array.isArray(v)) return "[" + v.map(pyRepr).join(", ") + "]";
+  return "{" + Object.entries(v).map(([k, x]) => pyRepr(k) + ": " + pyRepr(x)).join(", ") + "}";
+}
+function exportEntries() {
+  const warn = new Set();
+  let entries = compiled.route.cmds.map((c) => c.entry).filter(Boolean);
+  if (exportFormat === "list") entries = toOldFormat(entries, warn);
+  else if (entries.some(Array.isArray)) warn.add("v trase jsou příkazy ve starém formátu, nový formát je neumí");
+  return { entries, warn: [...warn] };
+}
+function exportText(name) {
+  const calib = "\n" + calibText(name);
+  if (exportKind === "blocks") return blocksText(name, exportBlocks().blocks) + calib;
+  const { entries } = exportEntries();
+  if (!entries.length) return name + "= []\n" + calib;
+  return name + "= [\n" + entries.map((e) => " " + pyRepr(e)).join(",\n") + "]\n" + calib;
+}
+/** kalibrace ramen + start robota, uklada se vedle logu jako <log>_calib */
+function exportCalib() {
+  return { calib: { ...P.calib }, start: [round(P.start.r), round(P.start.a1), round(P.start.a2)] };
+}
+/** stejny tvar textu, jaky zapise server (format_calib) */
+function calibText(name) {
+  const c = exportCalib();
+  return name + "_calib= {\n" + Object.entries(c).map(([k, v]) => " " + pyRepr(k) + ": " + pyRepr(v) + ",").join("\n") + "\n}\n";
+}
+/** nacte kalibraci a start ulozene vedle logu; vrati true, kdyz neco nacetl */
+function applyCalib(c) {
+  if (!c || typeof c !== "object") return false;
+  if (c.calib && typeof c.calib === "object") { P.calib = Object.assign(defaultCalib(), c.calib); delete P.calib.off; }
+  if (Array.isArray(c.start) && c.start.length === 3 && c.start.every(Number.isFinite))
+    P.start = { r: c.start[0], a1: c.start[1], a2: c.start[2] };
+  return true;
+}
+/** vsechny bloky se vsemi variantami pro run_blocks.py */
+function exportBlocks() {
+  const warn = new Set(), blocks = [];
+  P.blocks.forEach((B, bi) => {
+    const o = { name: B.name, pair: B.pair ? [...B.pair] : null };
+    const keys = B.pair ? ["std", "A", "D", "AD"] : ["std"];
+    if (bi === 0) {
+      o.start = {};
+      for (const key of keys) { const st = blockStart(B, key); o.start[key] = [round(st.r), round(st.a1), round(st.a2)]; }
+    }
+    for (const key of keys) {
+      const start = bi === 0 ? blockStart(B, key) : compiled.route.blocks[bi].start;
+      const r = blockCmds(B, key, start);
+      r.warn.forEach((w) => warn.add(B.name + ": " + w));
+      o[key] = r.cmds.map((c) => c.entry).filter(Boolean);
+      if (o[key].some(Array.isArray)) warn.add(B.name + ": příkazy ve starém formátu run_blocks.py neumí");
+    }
+    blocks.push(o);
+  });
+  return { blocks, warn: [...warn] };
+}
+/** stejny tvar textu, jaky zapise server (format_blocks) */
+function blocksText(name, blocks) {
+  const out = [name + "= ["];
+  for (const b of blocks) {
+    out.push(" {'name': " + pyRepr(b.name) + ", 'pair': " + pyRepr(b.pair) + ",");
+    if (b.start) out.push("  'start': " + pyRepr(b.start) + ",");
+    for (const k of ["std", "A", "D", "AD"]) {
+      if (!(k in b)) continue;
+      out.push("  " + pyRepr(k) + ": [");
+      for (const e of b[k]) out.push("   " + pyRepr(e) + ",");
+      out.push("  ],");
+    }
+    out.push(" },");
+  }
+  out.push("]");
+  return out.join("\n") + "\n";
+}
+
+// ================================================================ import
+/** prevede log (novy i stary format) na kroky trasy */
+let importWarn = new Set();         // upozorneni z posledniho importu
+function importEntries(entries) {
+  const steps = [];
+  importWarn = new Set();
+  let cur = { ...compiled.editStart };
+  if (P.steps.length && importMode === "append") cur = { ...compiled.states[compiled.states.length - 1] };
+  for (const e of entries) {
+    if (Array.isArray(e)) {                       // stary format
+      const [t, val, idx, sp, c] = e;
+      if (t === "A" && idx === 0) steps.push(newStep({ mode: "R", r: val, a1: cur.a1, a2: cur.a2, v: sp, c: c || "" }));
+      else if (t === "A") steps.push(newStep({ mode: "A", r: cur.r, a1: val, a2: val, v: sp, c: c || "" }));
+      else if (t === "D") steps.push(newStep({ mode: "D", r: val, a1: idx, a2: idx, v: sp, c: e[4] || "" }));
+      else { steps.push(newStep({ mode: "raw", raw: e, r: cur.r, a1: cur.a1, a2: cur.a2, c: "" })); continue; }
+    } else {
+      const v = Array.isArray(e.v) ? e.v[0] : (e.v || "fast");
+      const split = Array.isArray(e.v) ? [...e.v] : null;
+      const xy = Array.isArray(e.xy) ? e.xy : [];
+      if (xy.length === 3 && xy.every(Number.isFinite) && ["R", "A", "D"].includes(e.t)) {
+        // novy format: xy = [rotor, A, D], cil vsech motoru
+        const [r, a1, a2] = xy;
+        if (e.t === "R" && (a1 !== cur.a1 || a2 !== cur.a2)) importWarn.add("R příkaz s jinými rameny, než kde robot je – ramena se v R nehýbou");
+        if (e.t === "A" && r !== cur.r) importWarn.add("A příkaz s jiným rotorem, než kde robot je – rotor se v A nehýbe");
+        if (e.t === "R") steps.push(newStep({ mode: "R", r, a1: cur.a1, a2: cur.a2, v, c: e.c || "" }));
+        else if (e.t === "A") steps.push(newStep({ mode: "A", r: cur.r, a1, a2, v, c: e.c || "" }));
+        else steps.push(newStep({ mode: "D", r, a1, a2, v, split, c: e.c || "" }));
+      }
+      // predchozi dict format (xy jen menenych motoru)
+      else if (e.t === "R" && xy.length === 1) steps.push(newStep({ mode: "R", r: e.xy[0], a1: cur.a1, a2: cur.a2, v, c: e.c || "" }));
+      else if (e.t === "A" && xy.length === 2 && xy.every(Number.isFinite))
+        steps.push(newStep({ mode: "A", r: cur.r, a1: e.xy[0], a2: e.xy[1], v, c: e.c || "" }));
+      else if (e.t === "D" && xy.length === 2 && Array.isArray(xy[0]))
+        steps.push(newStep({ mode: "D", r: e.xy[0][0], a1: e.xy[1][0], a2: e.xy[1][1] ?? e.xy[1][0], v, split, c: e.c || "" }));
+      else { steps.push(newStep({ mode: "raw", raw: e, r: cur.r, a1: cur.a1, a2: cur.a2 })); continue; }
+    }
+    const s = steps[steps.length - 1];
+    cur = { r: s.r, a1: s.a1, a2: s.a2 };
+  }
+  return steps;
+}
+let importMode = "replace";
+
+// ================================================================ historie (zpet / znovu)
+function snapshot() { return JSON.stringify({ blocks: P.blocks, calib: P.calib, start: P.start, anchors: P.anchors, edit }); }
+function pushHistory() { undoStack.push(snapshot()); if (undoStack.length > 150) undoStack.shift(); redoStack = []; }
+function restore(json) {
+  const o = JSON.parse(json);
+  P.blocks = o.blocks; P.calib = o.calib; P.anchors = o.anchors;
+  if (o.start) P.start = o.start;
+  if (o.edit) { edit.b = o.edit.b; edit.v = o.edit.v; }
+  bindSteps();
+  sel = Math.min(sel, P.steps.length - 1);
+}
+function undo() { if (!undoStack.length) return; redoStack.push(snapshot()); restore(undoStack.pop()); refresh(true); }
+function redo() { if (!redoStack.length) return; undoStack.push(snapshot()); restore(redoStack.pop()); refresh(true); }
+
+// ================================================================ server
+async function api(path, body) {
+  try {
+    const r = await fetch(path, body === undefined ? {} : {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    return await r.json();
+  } catch (e) {
+    return { ok: false, error: "server neběží (spusť python planner/server.py)" };
+  }
+}
+
+// ================================================================ vykresleni mapy
+const svg = document.getElementById("map");
+function fitView() {
+  // nahore nechat misto na listu nastroju, dole na popisky
+  const r = svg.getBoundingClientRect(), padTop = 62, padBot = 14, m = 4;
+  const hAvail = Math.max(50, r.height - padTop - padBot);
+  const W = FIELD.w + 2 * m, H = FIELD.h + 2 * m;
+  const k = Math.max(W / Math.max(1, r.width), H / hAvail);    // cm na pixel
+  view = { w: r.width * k, h: r.height * k };
+  view.x = FIELD.w / 2 - view.w / 2;
+  view.y = -m - padTop * k + (hAvail * k - H) / 2;
+}
+function ptsAttr(pts) { return pts.map((p) => p.x.toFixed(2) + "," + p.y.toFixed(2)).join(" "); }
+
+function renderMap() {
+  if (!view) fitView();
+  svg.setAttribute("viewBox", [view.x, view.y, view.w, view.h].join(" "));
+  const C = P.calib, h = [];
+  const rect = (cls, cx, cy, w, hh, extra = "") => `<rect class="${cls}" x="${cx - w / 2}" y="${cy - hh / 2}" width="${w}" height="${hh}" ${extra}/>`;
+  const line = (cls, a, b) => `<line class="${cls}" x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}"/>`;
+
+  // hriste
+  h.push(`<rect class="f-field" x="0" y="0" width="${FIELD.w}" height="${FIELD.h}"/>`);
+  if (bgImage) h.push(`<image href="${bgImage}" x="0" y="0" width="${FIELD.w}" height="${FIELD.h}" preserveAspectRatio="none" opacity="${bgOpacity}"/>`);
+  for (let x = 4; x < FIELD.w; x += 10) h.push(`<line class="f-grid" x1="${x}" y1="0" x2="${x}" y2="${FIELD.h}"/>`);
+  for (let y = 6; y < FIELD.h; y += 10) h.push(`<line class="f-grid" x1="0" y1="${y}" x2="${FIELD.w}" y2="${y}"/>`);
+  h.push(rect("f-black", FIELD.w / 2, FIELD.h / 2, BLACK.w, BLACK.h));
+  h.push(rect("f-start", FIELD.w / 2, FIELD.h / 2, YELLOW.w, YELLOW.h));
+
+  // dosah ramen (kruh mezi min a max vysunutim)
+  if (document.getElementById("optReach").checked) {
+    const rr = (a) => Math.hypot(radius(a), TOOL_OFF);
+    const r1 = Math.min(rr(C.aMin), rr(C.aMax)), r2 = Math.max(rr(C.aMin), rr(C.aMax));
+    const ring = (r) => `M ${C.px - r} ${C.py} a ${r} ${r} 0 1 0 ${2 * r} 0 a ${r} ${r} 0 1 0 ${-2 * r} 0`;
+    h.push(`<path class="f-reach" fill-rule="evenodd" d="${ring(r2)} ${r1 > 0.1 ? ring(r1) : ""}"/>`);
+  }
+
+  // mustr uprostred + cilova mista
+  if (SIM) {
+    h.push(`<polygon class="f-muster" points="${SIM.MUSTER_POLY.map(([x, y]) => { const q = mm(x, y); return q.x + "," + q.y; }).join(" ")}"/>`);
+    const plan = SIM.PLANS[simUI.layout];
+    if (simUI.slots && plan) SIM.SLOTS.forEach(([x, y, a], i) => h.push(pieceSVG(x, y, a, plan.need[i][0], plan.need[i][1], "slot")));
+  }
+  // dilky: vysledek simulace v case, jinak startovni rozlozeni (otocene podle nahledu)
+  const simFrame = simShown();
+  const flipped = editedFlipped();                    // otocene dilky upravovane varianty bloku -> zvyraznit
+  if (SIM) {
+    const start = simStartPieces();
+    const poses = simFrame ? simFrame.pieces : start.map((q) => [q.x, q.y, q.a]);
+    // ve variante "otočený A" se jeji dilek kresli otoceny (prohozene barvy), pokud uz neni otoceny v 16 cislech
+    const fl = simFlips();
+    poses.forEach(([x, y, a], i) => {
+      const swap = flipped.includes(SIM_NAMES[i]) && !fl[i];
+      h.push(pieceSVG(x, y, a, swap ? start[i].back : start[i].front, swap ? start[i].front : start[i].back, simFrame ? "moved" : ""));
+    });
+    for (const n of flipped) {                        // ramecek jde s dilkem i behem prehravani simulace
+      const i = SIM_NAMES.indexOf(n); if (i < 0 || !poses[i]) continue;
+      const [x, y, a] = poses[i], q = mm(x, y);
+      h.push(`<rect class="flip-hl" x="-6.2" y="-3" width="12.4" height="6" rx="1" transform="translate(${q.x.toFixed(2)} ${q.y.toFixed(2)}) rotate(${(-a).toFixed(2)})"><title>${n}: otočený dílek (rameno A)</title></rect>`);
+    }
+  } else {
+    for (const b of BRICKS) {
+      const w = b.vertical ? BRICK.short : BRICK.long, hh = b.vertical ? BRICK.long : BRICK.short;
+      h.push(rect("f-brick", b.x, b.y, w, hh, `rx=".4"`));
+      if (flipped.includes(b.name)) h.push(rect("flip-hl", b.x, b.y, w + 2.8, hh + 2.8, `rx="1"`));
+    }
+  }
+  for (const b of BRICKS) {
+    const ly = b.vertical ? (b.name[0] === "T" ? b.y + 8.2 : b.y - 6.6) : b.y + 5.2;
+    const fl = flipped.includes(b.name);
+    h.push(`<text class="f-brick-lbl${fl ? " flip" : ""}" x="${b.x}" y="${ly}" text-anchor="middle">${b.name}${fl ? " otočený" : ""}</text>`);
+  }
+  // body prirazene k dilkum (kalibrace)
+  for (const a of P.anchors) {
+    const b = BRICKS.find((x) => x.name === a.brick); if (!b) continue;
+    const q = armXY(a.H, a.a, a.arm || 1);
+    h.push(line("f-anchor", b, q) + `<circle class="f-anchor" cx="${q.x}" cy="${q.y}" r="1.1"/>`);
+  }
+  // osa
+  h.push(line("f-pivot", { x: C.px - 2, y: C.py }, { x: C.px + 2, y: C.py }) + line("f-pivot", { x: C.px, y: C.py - 2 }, { x: C.px, y: C.py + 2 }));
+
+  // drahy obou ramen
+  const real = document.getElementById("optReal").checked;
+  const show2 = document.getElementById("optArm2").checked;
+  // ostatni bloky trasy (podle nahledu) slabe
+  compiled.route.blocks.forEach((rb, bi) => {
+    if (bi === edit.b) return;
+    if (show2) rb.paths2.forEach((p) => h.push(`<polyline class="p-path p2 other" points="${ptsAttr(p.pts)}"/>`));
+    rb.paths1.forEach((p) => h.push(`<polyline class="p-path other" points="${ptsAttr(p.pts)}"/>`));
+  });
+  // dojezd upravovaneho bloku na navazovaci bod
+  compiled.editRes.paths1.forEach((p, k) => {
+    if (!p.junction) return;
+    if (show2) h.push(`<polyline class="p-path p2 jleg" points="${ptsAttr(compiled.editRes.paths2[k].pts)}"/>`);
+    h.push(`<polyline class="p-path jleg" points="${ptsAttr(p.pts)}"/>`);
+  });
+  // navazovaci body vsech bloku
+  P.blocks.forEach((B, bi) => {
+    if (!B.junction) return;
+    const E0 = compiled.route.blocks[bi].end, J = { ...B.junction, s: E0.s, s1: E0.s1, s2: E0.s2 };
+    for (const arm of show2 ? [2, 1] : [1]) {
+      const q = tip(J, arm), r = 1.7;
+      const cls = "p-junction" + (arm === 2 ? " p2" : "") + (bi === edit.b ? " cur" : "");
+      h.push(`<path class="${cls}" ${bi === edit.b ? `data-kind="j" data-arm="${arm}"` : ""} d="M${q.x} ${q.y - r} L${q.x + r} ${q.y} L${q.x} ${q.y + r} L${q.x - r} ${q.y} Z"><title>navazovací bod: ${esc(B.name)}</title></path>`);
+    }
+  });
+  compiled.perStep.forEach((st, i) => {
+    const on = i === sel ? " sel" : "";
+    if (st.curve) {
+      const { A, B, h1, h2 } = st.curve;
+      h.push(`<path class="p-guide" d="M${A.x},${A.y} C${h1.x},${h1.y} ${h2.x},${h2.y} ${B.x},${B.y}"/>`);
+    }
+    if (real) {
+      if (show2) st.paths2.forEach((pts) => h.push(`<polyline class="p-path p2${on}" points="${ptsAttr(pts)}"/>`));
+      st.paths.forEach((pts) => h.push(`<polyline class="p-path${on}" points="${ptsAttr(pts)}"/>`));
+    } else if (st.cmds.length && !st.cmds[0].raw) {
+      const e = compiled.states[i];
+      if (show2) h.push(line("p-path p2" + on, tip(st.from, 2), tip(e, 2)));
+      h.push(line("p-path" + on, tip(st.from, 1), tip(e, 1)));
+    }
+  });
+
+  // vybrany bod: carkovana ramena + uchyty krivky
+  if (sel >= 0 && compiled.states[sel]) {
+    const e = compiled.states[sel];
+    for (const arm of show2 ? [1, 2] : [1]) {
+      const q = tip(e, arm);
+      h.push(`<polyline class="p-arm" points="${C.px},${C.py} ${q.ex},${q.ey} ${q.x},${q.y}"/>`);
+      if (!simFrame) h.push(holderSVG(q, 90 - armHeading(e, arm) + (SIM ? SIM.TOOL.rest : -55), "plan" + (arm === 2 ? " p2" : "")));
+    }
+    const st = compiled.perStep[sel];
+    if (st.curve) {
+      const { A, B, h1, h2 } = st.curve;
+      h.push(line("p-hline", A, h1) + line("p-hline", B, h2));
+      h.push(`<circle class="p-handle" data-kind="h1" data-i="${sel}" cx="${h1.x}" cy="${h1.y}" r="1.3"/>`);
+      h.push(`<circle class="p-handle" data-kind="h2" data-i="${sel}" cx="${h2.x}" cy="${h2.y}" r="1.3"/>`);
+    }
+  }
+
+  // body: start bloku + cil kazdeho kroku pro obe ramena
+  const s0 = compiled.editStart, dragStart = edit.b === 0 && edit.v === "one" && P.blocks[0].pair;
+  for (const arm of show2 ? [2, 1] : [1]) {
+    const q = tip(s0, arm);
+    if (dragStart) h.push(`<circle class="p-starthit" data-kind="start" data-arm="${arm}" cx="${q.x}" cy="${q.y}" r="2.4"><title>start pro otočený dílek, táhni</title></circle>`);
+    h.push(`<rect class="p-start${arm === 2 ? " p2" : ""}${dragStart ? " movable" : ""}" x="${q.x - 1.2}" y="${q.y - 1.2}" width="2.4" height="2.4"><title>${edit.b ? "začátek bloku" : "start"}, rameno ${arm === 2 ? "D" : "A"}</title></rect>`);
+  }
+  for (const arm of show2 ? [2, 1] : [1]) {
+    compiled.states.forEach((e, i) => {
+      const q = tip(e, arm), step = P.steps[i];
+      const cls = "p-pt" + (arm === 2 ? " p2" : "") + (i === sel ? " sel" : "") + (step.mode === "raw" ? " raw" : "") + (compiled.perStep[i].warn.length ? " warn" : "");
+      const r = (i === sel ? 1.9 : 1.5) * (arm === 2 ? 0.85 : 1);
+      h.push(`<circle class="${cls}" data-kind="pt" data-arm="${arm}" data-i="${i}" cx="${q.x}" cy="${q.y}" r="${r}"><title>${i + 1}, rameno ${arm === 2 ? "D" : "A"}${step.c ? ": " + esc(step.c) : ""}</title></circle>`);
+      h.push(`<text class="p-num${arm === 2 ? " p2" : ""}" x="${q.x + 2.1}" y="${q.y - 1.6}">${i + 1}</text>`);
+    });
+  }
+
+  // simulace v case: ramena a packy tak, jak je spocitala fyzika
+  if (simFrame) {
+    for (const a of simFrame.arms) {
+      const [tx, ty, ta] = a.tool, piv = mm(tx, ty);
+      const pl = SIM.armPolyline(a).map(([x, y]) => mm(x, y));
+      h.push(`<polyline class="s-arm" points="${pl.map((q) => q.x + "," + q.y).join(" ")}"/>`);
+      h.push(holderSVG(piv, ta, "sim" + (a.id === "D" ? " p2" : "")));
+    }
+  }
+
+  // robot nazivo
+  if (robot.connected && robot.state && robot.state.ok) {
+    const st = robotState();
+    for (const arm of [1, 2]) {
+      const q = tip(st, arm);
+      h.push(`<polyline class="r-arm${arm === 2 ? " r2" : ""}" points="${C.px},${C.py} ${q.ex},${q.ey} ${q.x},${q.y}"/><circle class="r-tip" cx="${q.x}" cy="${q.y}" r="1.3"/>`);
+      h.push(holderSVG(q, 90 - armHeading(st, arm) + (SIM ? SIM.TOOL.rest : -55), "robot"));
+    }
+    h.push(`<circle class="r-hub" cx="${C.px}" cy="${C.py}" r="1.6"/>`);
+  }
+  svg.innerHTML = h.join("");
+}
+/** dilek domina (mm simulace) jako SVG: dve barevne poloviny, front je ve smeru uhlu a */
+/**
+ * Ktere dilky jsou otocene ve variante bloku, kterou prave upravujes (jmena jako "R4").
+ * "otočený A" = otoceny dilek dvojice u ramene A (pair[0]); standard = nic otoceneho.
+ */
+function editedFlipped() {
+  const B = P.blocks[edit.b];
+  return B && B.pair && edit.v === "one" ? [B.pair[0]] : [];
+}
+function pieceSVG(x, y, a, front, back, cls) {
+  const q = mm(x, y), L = 4.8, W = 1.6;
+  return `<g class="piece ${cls}" transform="translate(${q.x.toFixed(2)} ${q.y.toFixed(2)}) rotate(${(-a).toFixed(2)})">`
+    + `<rect x="${-L}" y="${-W}" width="${L}" height="${2 * W}" fill="${PIECE_COL[back] || "#ccc"}"/>`
+    + `<rect x="0" y="${-W}" width="${L}" height="${2 * W}" fill="${PIECE_COL[front] || "#ccc"}"/>`
+    + `<rect class="pc-edge" x="${-L}" y="${-W}" width="${2 * L}" height="${2 * W}"/></g>`;
+}
+/**
+ * packa L na konci ramene: cep v bode q (mapa), natoceni packy angDeg (mm souradnice, proti hodinkam).
+ * Tvar podle domino_sim.js: zakladna 107 x 11 mm, na jejim konci pevny hrot 80 mm.
+ */
+function holderSVG(q, angDeg, cls) {
+  const T = SIM ? SIM.TOOL : { base: 107, thick: 11, prong: 80 };
+  const hb = T.base / 2, th = T.thick, gp = T.prong;
+  const poly = [[th, -hb], [th, hb], [-gp, hb], [-gp, hb - th], [0, hb - th], [0, -hb]];
+  const c = Math.cos(rad(angDeg)), s = Math.sin(rad(angDeg)), o = toSim(q);
+  const pts = poly.map(([x, y]) => { const p = mm(o.x + c * x - s * y, o.y + s * x + c * y); return p.x.toFixed(2) + "," + p.y.toFixed(2); });
+  return `<polygon class="holder ${cls}" points="${pts.join(" ")}"/><circle class="holder-pin ${cls}" cx="${q.x}" cy="${q.y}" r=".7"/>`;
+}
+function esc(t) { return String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+
+// ================================================================ seznam kroku
+function valsText(s, st) {
+  if (s.mode === "raw") return esc(pyRepr(s.raw));
+  const a = st.a1 === st.a2 ? st.a1 : st.a1 + "/" + st.a2;
+  return `r ${st.r}&ensp;a ${a}`;
+}
+function renderBlocks() {
+  const h = [];
+  P.blocks.forEach((B, bi) => {
+    const rb = compiled.route.blocks[bi], on = bi === edit.b;
+    const warn = rb.warn.length ? `<span class="w">${esc(rb.warn[0])}</span>` : "";
+    const chips = B.pair
+      ? ["std", "one"].map((v) => `<button class="vchip" data-b="${bi}" data-v="${v}" aria-pressed="${on && edit.v === v}">${v === "std" ? "standard" : "otočený A"}${v === "one" && !(B.variants.one || []).length ? " (prázdný)" : ""}</button>`).join("")
+        + `<span class="pv" title="Která varianta jede v mapě a v Move_log">jede: ${VARIANT_NAME[rb.key]}</span>`
+      : `<span class="pv">společný blok, bez variant</span>`;
+    h.push(`<li class="block${on ? " sel" : ""}" data-b="${bi}">
+      <span class="n">${bi + 1}</span><span class="bn">${esc(B.name)}</span><span class="t">${fmt(rb.T)} s</span>
+      <div class="vars">${chips}</div>${warn}</li>`);
+  });
+  $("blocks").innerHTML = h.join("");
+  const B = P.blocks[edit.b];
+  $("stepsTitle").textContent = B.name + (B.pair ? (edit.v === "one" ? ", otočený A" : ", standard") : "");
+}
+function renderList() {
+  renderBlocks();
+  const ol = document.getElementById("steps"), h = [];
+  if (!P.steps.length) {
+    h.push(`<li class="empty">${edit.v === "one" ? "Varianta pro otočený dílek na rameni A je prázdná, robot by jel standard." : "Blok je prázdný."} Přidej bod kliknutím do hřiště (nástroj <b>Přidat bod</b>), nebo načti log v záložce <b>Log</b>.</li>`);
+  }
+  P.steps.forEach((s, i) => {
+    const st = compiled.states[i], ps = compiled.perStep[i];
+    const cls = "step" + (i === sel ? " sel" : "") + (robot.playing === i && robot.playBlock === edit.b ? " playing" : "");
+    h.push(`<li class="${cls}" data-i="${i}">
+      <span class="n">${i + 1}</span>
+      <span class="m${s.mode === "raw" ? " raw" : ""}${s.pin ? " pinned" : ""}" title="${s.pin ? "připnutý k mapě" : s.mode === "raw" ? "" : "drží stupně motorů"}">${MODE_TAG[s.mode]}</span>
+      <span class="vals">${valsText(s, st)}</span>
+      <span class="t">${fmt(ps.T)} s</span>
+      ${s.c ? `<span class="c">${esc(s.c)}</span>` : ""}
+      ${ps.warn.length ? `<span class="w">${esc(ps.warn[0])}</span>` : ""}
+    </li>`);
+  });
+  ol.innerHTML = h.join("");
+  document.getElementById("stepCount").textContent = P.steps.length
+    ? `${P.steps.length} bodů, ${compiled.cmds.length} příkazů` : "";
+  const selEl = ol.querySelector(".sel");
+  if (selEl) selEl.scrollIntoView({ block: "nearest" });
+}
+
+// ================================================================ horni lista
+function renderTop() {
+  const game = CONST.game_ms / 1000, t = compiled.total;
+  const fill = document.getElementById("budgetFill");
+  fill.style.width = Math.min(100, 100 * t / game) + "%";
+  fill.classList.toggle("over", t > game);
+  document.getElementById("budgetTxt").textContent =
+    `${fmt(t)} s z ${game} s` + (t > game ? `, o ${fmt(t - game)} s víc` : `, zbývá ${fmt(game - t)} s`);
+  const cs = document.getElementById("chipServer");
+  cs.classList.toggle("server-off", !SERVER);
+  cs.querySelector("span").textContent = SERVER ? "server běží" : "bez serveru";
+  const cr = document.getElementById("chipRobot");
+  cr.classList.toggle("on", robot.connected);
+  cr.querySelector("span").textContent = robot.connected ? (robot.playing !== false ? "robot jede" : "robot připojen") : "robot odpojen";
+}
+
+// ================================================================ inspektor bodu
+const $ = (id) => document.getElementById(id);
+function fillSpeedSelect(el, val) {
+  el.innerHTML = speedNames().map((n) => `<option value="${n}">${n} (${CONST.v[n][0]} / ${CONST.v[n][1]})</option>`).join("");
+  el.value = val;
+}
+function renderInspector() {
+  const has = sel >= 0 && P.steps[sel];
+  $("pointEmpty").hidden = !!has; $("pointForm").hidden = !has;
+  if (!has) return;
+  const s = P.steps[sel];
+  fillSpeedSelect($("fV"), s.v);
+  ["fV0", "fV1", "fV2"].forEach((id, k) => fillSpeedSelect($(id), s.split ? s.split[k] : s.v));
+  syncInspector();
+}
+/** prepise hodnoty v inspektoru (krome pole, do ktereho se zrovna pise) */
+function syncInspector() {
+  if (sel < 0 || !P.steps[sel]) return;
+  const s = P.steps[sel], st = compiled.states[sel], ps = compiled.perStep[sel];
+  const focus = document.activeElement;
+  const set = (id, v) => { const el = $(id); if (el !== focus) el.value = v; };
+  $("pointTitle").textContent = "Bod " + (sel + 1);
+  $("pointTime").textContent = `${fmt(ps.T)} s, ${ps.cmds.length} ${ps.cmds.length === 1 ? "příkaz" : ps.cmds.length < 5 ? "příkazy" : "příkazů"}`;
+  document.querySelectorAll("#modeSeg button, #modeSeg2 button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.mode === s.mode));
+  const raw = s.mode === "raw";
+  $("rawNote").hidden = !raw;
+  if (raw) $("rawNote").textContent = "Příkaz z importu, který planner neumí kreslit: " + pyRepr(s.raw) + ". Do logu projde beze změny. Když vybereš jiný pohyb, nahradíš ho.";
+  set("fR", st.r); set("fA1", st.a1); set("fA2", st.a2);
+  $("fR").disabled = s.mode === "A" || raw;
+  $("fA1").disabled = $("fA2").disabled = s.mode === "R" || raw;
+  const q = tip(st, activeArm);
+  $("armLbl").textContent = activeArm === 2 ? "D" : "A";
+  set("fX", q.x.toFixed(1)); set("fY", q.y.toFixed(1));
+  $("fPin").checked = !!s.pin; $("fPin").disabled = raw;
+  set("fTh", (((armHeading(st, activeArm) % 360) + 360) % 360).toFixed(1));
+  set("fRho", radius(armEff(st, activeArm)).toFixed(1));
+  ["fX", "fY", "fTh", "fRho"].forEach((id) => ($(id).disabled = raw));
+  set("fC", s.c || ""); set("fCurveStep", s.cstep || 4);
+  $("fV").value = s.v; $("fSplit").checked = !!s.split; $("splitRow").hidden = !s.split;
+  $("fV").disabled = !!s.split;
+  $("splitWrap").hidden = !(s.mode === "D" || s.mode === "curve");
+  $("curveStepWrap").hidden = s.mode !== "curve";
+  const w = ps.warn.filter((x) => !x.startsWith("tenhle"));
+  $("limitNote").hidden = !w.length; $("limitNote").textContent = w.join(", ");
+  $("btnGoHere").disabled = !robot.connected || raw;
+  $("btnTakeRobot").disabled = !robot.connected || raw;
+}
+
+// ================================================================ hlavni prekresleni
+let saveTimer = null;
+function refresh(full = false) {
+  compiled = compile();
+  renderMap(); renderList(); renderTop();
+  if (full) renderInspector(); else syncInspector();
+  renderReadout(); renderExport(); renderCalib(false); renderBlockTab();
+  const sig = simSignature();
+  if (sig !== lastSimSig) { lastSimSig = sig; simRouteChanged(); }
+  renderSim();
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    try { localStorage.setItem("spinner-planner-3", serializeProject()); } catch (e) { /* plny storage */ }
+  }, 300);
+}
+let lastSimSig = null;
+/** otisk trasy pro simulaci: zmena = vysledek simulace je zastaraly */
+function simSignature() {
+  return JSON.stringify([compiled.route.cmds.map((c) => [c.t, c.to, c.V]), compiled.route.blocks[0] && compiled.route.blocks[0].start,
+                         P.flips, P.calib]);
+}
+function serializeProject() { return JSON.stringify(P, (k, v) => (k === "steps" ? undefined : v)); }
+function select(i) {
+  sel = i;
+  refresh(true);
+  showTab("point");
+}
+
+// ================================================================ upravy bodu
+/** nastavi cil vybraneho kroku (motory), respektuje pohyb R / A */
+function setTarget(i, t, { push = true } = {}) {
+  const s = P.steps[i];
+  if (!s || s.mode === "raw") return;
+  if (push) pushHistory();
+  // posledni bod standardu, ktery lezi na navazovacim bodu, ho tahne s sebou
+  const B = P.blocks[edit.b];
+  const linkJ = edit.v === "std" && i === P.steps.length - 1 && B.junction && compiled.states[i] && sameState(compiled.states[i], B.junction);
+  if ("r" in t && s.mode !== "A") s.r = round(t.r);
+  if ("a1" in t && s.mode !== "R") s.a1 = round(t.a1);
+  if ("a2" in t && s.mode !== "R") s.a2 = round(t.a2);
+  // pripnuty bod zustane pripnuty: po prepoctu se spendlik presune tam, kam ted motory dojedou
+  if (s.pin) s.pin = { pending: true, arm: s.pin.arm || 1 };
+  if (linkJ) { B.junction = { r: s.r, a1: s.a1, a2: s.a1 }; if (B.jPin) B.jPin = { pending: true, arm: B.jPin.arm || 1 }; }
+}
+/**
+ * bod na mape (cm) pro rameno `arm` -> pripne krok k mape; motory se dopocitaji pri prepoctu.
+ * Rozdil vysunuti A/D (trim, cm) zustava. Posledni bod standardu na navazovacim bodu ho tahne s sebou.
+ */
+function setPinXY(i, x, y, arm = activeArm) {
+  const s = P.steps[i];
+  if (!s || s.mode === "raw") return;
+  const B = P.blocks[edit.b], st = compiled.states[i];
+  const linkJ = edit.v === "std" && i === P.steps.length - 1 && B.junction && st && sameState(st, B.junction);
+  const trim = s.pin && !s.pin.pending && s.pin.arm === arm ? s.pin.trim : trimAt(st, arm);
+  s.pin = { x, y, arm, trim };
+  if (linkJ) B.jPin = { x, y, arm };
+}
+/** prevede bod v cm na cil kroku pro rameno `arm` (drzi rozdil A/D, pocita s vuli) */
+function targetFromXY(i, x, y, arm = activeArm) {
+  const prev = compiled.perStep[i].from, st = compiled.states[i];
+  const m = fromXY(x, y, arm, prev), a = clampArm(m.a);
+  return { r: m.r, ...armsFrom(a, arm, st.a2 - st.a1) };
+}
+function nudge(dr, da) {
+  if (sel < 0) return;
+  const st = compiled.states[sel], C = P.calib;
+  setTarget(sel, { r: st.r + dr * C.rotDir, a1: st.a1 + da * C.armDir, a2: st.a2 + da * C.armDir });
+  refresh();
+  liveFollow();
+}
+
+function addPointAt(x, y) {
+  pushHistory();
+  const at = sel >= 0 ? sel + 1 : P.steps.length;
+  const ref = at > 0 ? compiled.states[at - 1] : compiled.editStart;
+  const m = fromXY(x, y, activeArm, ref);
+  const a = clampArm(m.a), am = armsFrom(a, activeArm, ref.a2 - ref.a1);
+  const prevStep = at > 0 ? P.steps[at - 1] : null;
+  const s = newStep({ mode: "D", r: m.r, a1: round(am.a1), a2: round(am.a2), arm: activeArm,
+                      v: prevStep && prevStep.mode !== "raw" ? prevStep.v : "fast",
+                      pin: { x, y, arm: activeArm, trim: trimAt(ref, activeArm) } });   // novy bod je pripnuty k mape
+  P.steps.splice(at, 0, s);
+  sel = at;
+  refresh(true);
+  if (a !== m.a) toast("Bod je mimo dosah ramene, rameno jsem omezil na " + (a === P.calib.aMin ? P.calib.aMin : P.calib.aMax));
+  liveFollow();
+}
+
+// ================================================================ ovladani mapy
+let drag = null;
+function svgPoint(ev) {
+  const p = svg.createSVGPoint(); p.x = ev.clientX; p.y = ev.clientY;
+  const q = p.matrixTransform(svg.getScreenCTM().inverse());
+  return { x: q.x, y: q.y };
+}
+svg.addEventListener("pointerdown", (ev) => {
+  const p = svgPoint(ev), t = ev.target, kind = t.dataset ? t.dataset.kind : null;
+  if (ev.button === 1 || ev.button === 2 || spaceDown) {
+    if (spaceDown) spacePanned = true;                // mezernik se pouzil na posun mapy, ne na video
+    drag = { kind: "pan", sx: ev.clientX, sy: ev.clientY, v: { ...view } };
+    svg.classList.add("panning"); svg.setPointerCapture(ev.pointerId); ev.preventDefault(); return;
+  }
+  if (ev.button !== 0) return;
+  if (kind === "pt") {
+    const i = +t.dataset.i;
+    if (i !== sel) select(i);
+    if (P.steps[i].mode !== "raw") { drag = { kind: "pt", i, arm: +t.dataset.arm || 1, moved: false, start: snapshot() }; svg.setPointerCapture(ev.pointerId); }
+    return;
+  }
+  if (kind === "h1" || kind === "h2") {
+    drag = { kind, i: +t.dataset.i, moved: false, start: snapshot() }; svg.setPointerCapture(ev.pointerId); return;
+  }
+  if (kind === "start") {
+    drag = { kind: "start", arm: +t.dataset.arm || 1, moved: false, start: snapshot() }; svg.setPointerCapture(ev.pointerId);
+    showTab("block"); return;
+  }
+  if (kind === "j") {
+    drag = { kind: "j", arm: +t.dataset.arm || 1, moved: false, start: snapshot() }; svg.setPointerCapture(ev.pointerId);
+    showTab("block"); return;
+  }
+  if (tool === "add") { addPointAt(p.x, p.y); return; }
+  drag = { kind: "pan", sx: ev.clientX, sy: ev.clientY, v: { ...view }, click: true };
+  svg.setPointerCapture(ev.pointerId);
+});
+svg.addEventListener("pointermove", (ev) => {
+  const p = svgPoint(ev);
+  hover = p;
+  if (!drag) { renderReadout(); return; }
+  if (drag.kind === "pan") {
+    const r = svg.getBoundingClientRect(), k = view.w / r.width;
+    const dx = (ev.clientX - drag.sx) * k, dy = (ev.clientY - drag.sy) * k;
+    if (Math.abs(ev.clientX - drag.sx) + Math.abs(ev.clientY - drag.sy) > 3) { drag.click = false; svg.classList.add("panning"); }
+    view = { ...drag.v, x: drag.v.x - dx, y: drag.v.y - dy };
+    svg.setAttribute("viewBox", [view.x, view.y, view.w, view.h].join(" "));
+    return;
+  }
+  if (!drag.moved) { undoStack.push(drag.start); redoStack = []; drag.moved = true; }
+  if (drag.kind === "start") {
+    const B = P.blocks[0], m = fromXY(p.x, p.y, drag.arm, startState()), a = round(clampArm(m.a));
+    const o = B.startOne || { r: 0, a1: 0, a2: 0 };
+    B.startOne = { r: round(m.H - sigma0()), a1: drag.arm === 1 ? a : o.a1, a2: drag.arm === 2 ? a : o.a2 };
+    refresh(); return;
+  }
+  if (drag.kind === "j") {
+    const B = P.blocks[edit.b], m = fromXY(p.x, p.y, drag.arm, compiled.editRes.end), a = round(clampArm(m.a));
+    B.junction = { r: m.r, a1: a, a2: a };
+    B.jPin = { x: p.x, y: p.y, arm: drag.arm };          // navazovaci bod pripnuty k mape
+    refresh(); return;
+  }
+  const s = P.steps[drag.i];
+  if (drag.kind === "pt") {
+    const ca = s.mode === "curve" ? (s.arm || 1) : drag.arm;
+    const before = tip(compiled.states[drag.i], ca);
+    setPinXY(drag.i, p.x, p.y, drag.arm);
+    compiled = compile();
+    const after = tip(compiled.states[drag.i], ca);
+    // uchyty krivky jedou s bodem
+    const dx = after.x - before.x, dy = after.y - before.y;
+    if (s.mode === "curve" && s.h2) { s.h2.x += dx; s.h2.y += dy; }
+    const nx = P.steps[drag.i + 1];
+    if (nx && nx.mode === "curve" && nx.h1 && (nx.arm || 1) === ca) { nx.h1.x += dx; nx.h1.y += dy; }
+  } else {
+    s[drag.kind] = { x: p.x, y: p.y };
+  }
+  refresh();
+});
+svg.addEventListener("pointerup", () => {
+  if (!drag) return;
+  if (drag.kind === "pan" && drag.click && sel >= 0) { sel = -1; refresh(true); }
+  if (drag.kind === "pt" && drag.moved) liveFollow();
+  drag = null; svg.classList.remove("panning");
+});
+svg.addEventListener("pointerleave", () => { hover = null; renderReadout(); });
+svg.addEventListener("contextmenu", (e) => e.preventDefault());
+svg.addEventListener("wheel", (ev) => {
+  ev.preventDefault();
+  const p = svgPoint(ev), k = Math.exp(ev.deltaY * 0.0015);
+  const w = Math.min(400, Math.max(20, view.w * k)), f = w / view.w;
+  view = { x: p.x - (p.x - view.x) * f, y: p.y - (p.y - view.y) * f, w, h: view.h * f };
+  renderMap();
+}, { passive: false });
+window.addEventListener("resize", () => { fitView(); renderMap(); });
+
+function renderReadout() {
+  const el = $("readout");
+  if (!hover) { el.innerHTML = `<span>Kolečko</span><b>přiblížit</b><span>Pravé tlačítko</span><b>posun mapy</b>`; return; }
+  const ref = sel >= 0 && compiled.states[sel] ? compiled.states[sel] : compiled.editStart;
+  const m = fromXY(hover.x, hover.y, activeArm, ref);
+  const out = m.a < P.calib.aMin || m.a > P.calib.aMax;
+  const mmx = round((hover.x - FIELD.w / 2) * 10), mmy = round((FIELD.h / 2 - hover.y) * 10);
+  el.innerHTML = `<span>od středu</span><b>${mmx}, ${mmy} mm</b>
+    <span>rotor</span><b>${m.r}</b><span>rameno ${activeArm === 2 ? "D" : "A"}</span><b>${round(m.a)}${out ? " (mimo dosah)" : ""}</b>`;
+}
+
+// ================================================================ nastroje a klavesy
+function setTool(t) {
+  tool = t;
+  $("toolSelect").setAttribute("aria-pressed", t === "select");
+  $("toolAdd").setAttribute("aria-pressed", t === "add");
+  svg.classList.toggle("add", t === "add");
+}
+function setArm(a) {
+  activeArm = a;
+  $("armA").setAttribute("aria-pressed", a === 1);
+  $("armD").setAttribute("aria-pressed", a === 2);
+  if (a === 2 && !$("optArm2").checked) { $("optArm2").checked = true; }
+  renderMap(); syncInspector(); renderReadout();
+}
+$("armA").onclick = () => setArm(1);
+$("armD").onclick = () => setArm(2);
+$("optArm2").onchange = () => { if (!$("optArm2").checked && activeArm === 2) setArm(1); else renderMap(); };
+$("toolSelect").onclick = () => setTool("select");
+$("toolAdd").onclick = () => setTool("add");
+$("btnFit").onclick = () => { fitView(); renderMap(); };
+$("optReal").onchange = $("optReach").onchange = () => renderMap();
+
+let spaceDown = false, spacePanned = false;
+document.addEventListener("keydown", (ev) => {
+  const typing = ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName) && document.activeElement.type !== "checkbox" && document.activeElement.type !== "range";
+  if (ev.key === "Escape") { stopRobot(); if (typing) document.activeElement.blur(); return; }
+  if (robot.waitEnter && ev.key === "Enter") { ev.preventDefault(); const f = robot.waitEnter; robot.waitEnter = null; f(); return; }
+  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "s") { ev.preventDefault(); saveProject(); return; }
+  if (typing) return;
+  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "z") { ev.preventDefault(); ev.shiftKey ? redo() : undo(); return; }
+  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "y") { ev.preventDefault(); redo(); return; }
+  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "d") { ev.preventDefault(); duplicate(); return; }
+  // mezernik: kratky stisk = prehrat / zastavit video simulace, drzeni + tazeni = posun mapy
+  if (ev.key === " ") { if (!ev.repeat) { spaceDown = true; spacePanned = false; } ev.preventDefault(); return; }
+  const step = Math.max(1, +$("fStep").value || 10) * (ev.shiftKey ? 5 : 1);
+  const st = ev.altKey ? 1 : step;
+  switch (ev.key) {
+    case "ArrowLeft": ev.preventDefault(); nudge(-st, 0); break;
+    case "ArrowRight": ev.preventDefault(); nudge(st, 0); break;
+    case "ArrowUp": ev.preventDefault(); nudge(0, st); break;
+    case "ArrowDown": ev.preventDefault(); nudge(0, -st); break;
+    case "Delete": case "Backspace": del(); break;
+    case "Enter": goHere(); break;
+    case "p": case "P": setTool("add"); break;
+    case "1": setArm(1); break;
+    case "2": setArm(2); break;
+    case "v": case "V": setTool("select"); break;
+    case "f": case "F": fitView(); renderMap(); break;
+    case "[": if (sel > 0) select(sel - 1); break;
+    case "]": if (sel < P.steps.length - 1) select(sel + 1); break;
+  }
+});
+document.addEventListener("keyup", (ev) => {
+  if (ev.key !== " ") return;
+  const wasDown = spaceDown;
+  spaceDown = false;
+  const typing = ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName) && document.activeElement.type !== "checkbox" && document.activeElement.type !== "range";
+  if (typing || !wasDown) return;
+  ev.preventDefault();                                // at mezernik zaroven "neklikne" na tlacitko s fokusem
+  if (!spacePanned) toggleSimPlay();
+});
+
+// ================================================================ seznam: tlacitka
+$("steps").addEventListener("click", (ev) => { const li = ev.target.closest(".step"); if (li) select(+li.dataset.i); });
+function move(d) {
+  const j = sel + d;
+  if (sel < 0 || j < 0 || j >= P.steps.length) return;
+  pushHistory();
+  [P.steps[sel], P.steps[j]] = [P.steps[j], P.steps[sel]];
+  sel = j; refresh(true);
+}
+function duplicate() {
+  if (sel < 0) return;
+  pushHistory();
+  const c = JSON.parse(JSON.stringify(P.steps[sel])); c.id = nextId++;
+  P.steps.splice(sel + 1, 0, c); sel++; refresh(true);
+}
+function del() {
+  if (sel < 0) return;
+  pushHistory();
+  P.steps.splice(sel, 1);
+  sel = Math.min(sel, P.steps.length - 1); refresh(true);
+}
+// pripnuti k mape: jeden bod (inspektor) nebo cela trasa
+$("fPin").onchange = () => {
+  const s = P.steps[sel]; if (!s || s.mode === "raw") return;
+  pushHistory();
+  s.pin = $("fPin").checked ? { pending: true, arm: activeArm } : null;   // pending = pripnout tam, kde ted je
+  refresh(true);
+};
+$("btnPinAll").onclick = () => {
+  pushHistory();
+  let n = 0;
+  for (const B of P.blocks) {
+    for (const k of Object.keys(B.variants)) for (const s of B.variants[k]) {
+      if (s.mode === "raw" || (s.pin && !s.pin.pending)) continue;
+      s.pin = { pending: true, arm: s.arm || 1 }; n++;
+    }
+    if (B.junction && !B.jPin) B.jPin = { pending: true, arm: 1 };
+  }
+  // projet vsechny bloky v obou variantach, at se spendliky usadi i u variant, ktere se ted nekresli
+  compiled = compile();
+  P.blocks.forEach((B, bi) => {
+    const start = bi === 0 ? startState() : compiled.route.blocks[bi].start;
+    blockCmds(B, "std", start);
+    if (B.pair) blockCmds(B, "A", bi === 0 ? blockStart(B, "A") : start);
+  });
+  refresh(true);
+  toast(n ? `Připnuto k mapě: ${n} bodů` : "Všechny body už jsou připnuté k mapě");
+};
+$("btnUp").onclick = () => move(-1);
+$("btnDown").onclick = () => move(1);
+$("btnDup").onclick = duplicate;
+$("btnDel").onclick = del;
+$("btnUndo").onclick = undo;
+$("btnRedo").onclick = redo;
+
+// ================================================================ inspektor: udalosti
+document.querySelectorAll("#modeSeg button, #modeSeg2 button").forEach((b) => b.onclick = () => {
+  const s = P.steps[sel];
+  if (!s || s.mode === b.dataset.mode) return;
+  pushHistory();
+  const st = compiled.states[sel];
+  s.r = st.r; s.a1 = st.a1; s.a2 = st.a2;            // zachovat cil, kde to jde
+  if (s.mode === "raw") { s.raw = null; }
+  s.mode = b.dataset.mode;
+  if (s.mode !== "curve") { s.h1 = s.h2 = null; }
+  refresh(true);
+});
+function numField(id, fn) {
+  $(id).addEventListener("change", () => {
+    const v = parseFloat(String($(id).value).replace(",", "."));
+    if (!Number.isFinite(v) || sel < 0) { syncInspector(); return; }
+    fn(v); refresh(); liveFollow();
+  });
+}
+numField("fR", (v) => setTarget(sel, { r: v }));
+numField("fA1", (v) => {
+  const st = compiled.states[sel];
+  setTarget(sel, $("fLink").checked ? { a1: v, a2: st.a2 + (v - st.a1) } : { a1: v });
+});
+numField("fA2", (v) => {
+  const st = compiled.states[sel];
+  setTarget(sel, $("fLink").checked ? { a2: v, a1: st.a1 + (v - st.a2) } : { a2: v });
+});
+// pole "Na hristi" = poloha na mape -> bod se pripne k mape (motory dopocita prepocet, i s vuli)
+numField("fX", (v) => { const q = curXY(); pushHistory(); setPinXY(sel, v, q.y); });
+numField("fY", (v) => { const q = curXY(); pushHistory(); setPinXY(sel, q.x, v); });
+numField("fTh", (v) => {
+  const st = compiled.states[sel], q = polarXY(v, radius(armEff(st, activeArm)));
+  pushHistory(); setPinXY(sel, q.x, q.y);
+});
+numField("fRho", (v) => {
+  // zadana vzdalenost = skutecna poloha ramene, smer zustava
+  const st = compiled.states[sel], q = polarXY(armHeading(st, activeArm), v);
+  pushHistory(); setPinXY(sel, q.x, q.y);
+});
+function curXY() { return tip(compiled.states[sel], activeArm); }
+$("fC").addEventListener("input", () => { if (sel >= 0) { P.steps[sel].c = $("fC").value; refresh(); } });
+$("fC").addEventListener("focus", () => pushHistory());
+$("fCurveStep").addEventListener("change", () => { if (sel >= 0) { pushHistory(); P.steps[sel].cstep = Math.max(0.5, +$("fCurveStep").value || 4); refresh(); } });
+$("fV").onchange = () => { if (sel >= 0) { pushHistory(); P.steps[sel].v = $("fV").value; refresh(); } };
+$("fSplit").onchange = () => {
+  const s = P.steps[sel]; if (!s) return; pushHistory();
+  s.split = $("fSplit").checked ? [s.v, s.v, s.v] : null; refresh(true);
+};
+["fV0", "fV1", "fV2"].forEach((id, k) => $(id).onchange = () => {
+  const s = P.steps[sel]; if (!s || !s.split) return; pushHistory(); s.split[k] = $(id).value; refresh();
+});
+$("btnGoHere").onclick = goHere;
+$("btnTakeRobot").onclick = () => {
+  if (!robot.state || sel < 0) return;
+  setTarget(sel, { r: robot.state.r, a1: robot.state.a1, a2: robot.state.a2 });
+  const fromSt = compiled.perStep[sel].from, rs = robotState();
+  if ((Math.abs(rs.s - fromSt.s) > 1 && P.calib.backlash > 0)
+      || (bmA() > 0 && (Math.abs(rs.s1 - (fromSt.s1 ?? armSigma0())) > 1 || Math.abs(rs.s2 - (fromSt.s2 ?? armSigma0())) > 1)))
+    toast("Pozor: robot přijel z jiné strany, kvůli vůli může bod v trase skončit jinde", true);
+  refresh(); toast("Bod " + (sel + 1) + " má teď polohu robota");
+};
+
+// ================================================================ bloky
+function selectBlock(b, v) {
+  edit.b = b; edit.v = v || edit.v;
+  bindSteps();
+  sel = -1;
+  refresh(true);
+}
+$("blocks").addEventListener("click", (ev) => {
+  const chip = ev.target.closest(".vchip");
+  if (chip) { selectBlock(+chip.dataset.b, chip.dataset.v); return; }
+  const li = ev.target.closest(".block");
+  if (li && +li.dataset.b !== edit.b) selectBlock(+li.dataset.b, "std");
+  showTab("block");
+});
+function addBlock(o) {
+  pushHistory();
+  const prev = compiled.route.blocks[edit.b];
+  const B = newBlock(Object.assign({ name: "Blok " + (P.blocks.length + 1) }, o));
+  P.blocks.splice(edit.b + 1, 0, B);
+  selectBlock(edit.b + 1, "std");
+  if (prev && !P.blocks[edit.b - 1].junction) toast("Předchozí blok nemá navazovací bod, nový blok začne tam, kde skončí jeho kroky");
+}
+$("btnAddBlock").onclick = () => addBlock({});
+$("btnBlockUp").onclick = () => moveBlock(-1);
+$("btnBlockDown").onclick = () => moveBlock(1);
+function moveBlock(d) {
+  const j = edit.b + d;
+  if (j < 0 || j >= P.blocks.length) return;
+  pushHistory();
+  [P.blocks[edit.b], P.blocks[j]] = [P.blocks[j], P.blocks[edit.b]];
+  selectBlock(j);
+}
+$("btnBlockDel").onclick = () => {
+  const B = P.blocks[edit.b];
+  if ((B.variants.std.length || (B.variants.one || []).length) && !confirm("Smazat blok " + B.name + " i s jeho kroky?")) return;
+  pushHistory();
+  P.blocks.splice(edit.b, 1);
+  selectBlock(Math.max(0, edit.b - 1), "std");
+};
+$("bName").addEventListener("focus", () => pushHistory());
+$("bName").addEventListener("input", () => { P.blocks[edit.b].name = $("bName").value; renderBlocks(); });
+$("bPair").onchange = () => {
+  pushHistory();
+  const B = P.blocks[edit.b], a = $("bPair").value;
+  B.pair = a ? [a, OPPOSITE[a]] : null;
+  if (a && /^Blok \d+$/.test(B.name)) B.name = a + " + " + OPPOSITE[a];
+  if (!B.pair) B.preview = "std";
+  bindSteps(); refresh(true);
+};
+document.querySelectorAll("#bPreview button").forEach((b) => b.onclick = () => {
+  const B = P.blocks[edit.b]; if (!B.pair) return;
+  pushHistory(); B.preview = b.dataset.pv; refresh();
+});
+$("btnJunctionSel").onclick = () => {
+  const st = sel >= 0 ? compiled.states[sel] : compiled.editRes.comp.end;
+  if (!st) return;
+  pushHistory();
+  const a = round(st.a1), B = P.blocks[edit.b];
+  B.junction = { r: round(st.r), a1: a, a2: a };
+  B.jPin = { pending: true, arm: 1 };                 // pripnout k mape tam, kde ted je
+  refresh();
+  toast(st.a1 !== st.a2 ? "Navazovací bod má A i D na " + a + " (musí být stejné kvůli prohazování ramen)" : "Navazovací bod nastaven");
+};
+$("btnJunctionClear").onclick = () => { pushHistory(); P.blocks[edit.b].junction = null; P.blocks[edit.b].jPin = null; refresh(); };
+function junctionField(id, key) {
+  $(id).addEventListener("change", () => {
+    const v = parseFloat(String($(id).value).replace(",", "."));
+    const B = P.blocks[edit.b];
+    if (!Number.isFinite(v)) { renderBlockTab(); return; }
+    pushHistory();
+    const J = B.junction || { ...compiled.editRes.comp.end };
+    if (key === "r") J.r = round(v); else { J.a1 = J.a2 = round(v); }
+    B.junction = { r: J.r, a1: J.a1, a2: J.a2 };
+    if (B.jPin) B.jPin = { pending: true, arm: B.jPin.arm || 1 };   // zadane stupne -> prepinout na novou polohu
+    refresh();
+  });
+}
+junctionField("bJr", "r"); junctionField("bJa", "a");
+$("bJmode").onchange = () => { pushHistory(); P.blocks[edit.b].jmode = $("bJmode").value; refresh(); };
+$("bJv").onchange = () => { pushHistory(); P.blocks[edit.b].jv = $("bJv").value; refresh(); };
+
+// start pro otoceny dilek (jen prvni blok)
+function startField(id, key) {
+  $(id).addEventListener("change", () => {
+    const v = parseFloat(String($(id).value).replace(",", "."));
+    const B = P.blocks[0];
+    if (!Number.isFinite(v)) { renderBlockTab(); return; }
+    pushHistory();
+    B.startOne = Object.assign({ r: 0, a1: 0, a2: 0 }, B.startOne, { [key]: round(v) });
+    refresh();
+  });
+}
+startField("bSr", "r"); startField("bSa1", "a1"); startField("bSa2", "a2");
+$("btnStartClear").onclick = () => { pushHistory(); P.blocks[0].startOne = null; refresh(); };
+$("btnStartRobot").onclick = () => {
+  if (!robot.state) return;
+  pushHistory();
+  P.blocks[0].startOne = { r: robot.state.r, a1: robot.state.a1, a2: robot.state.a2 };
+  refresh(); toast("Start pro otočený dílek = aktuální poloha robota (měřeno od standardního startu)");
+};
+
+/** 16 cisel jako z graphics.py -> nahled variant vsech bloku */
+function applyFlips(str) {
+  const d = String(str).replace(/[^01]/g, "");
+  if (d.length !== 16) { toast("Potřebuju 16 nul a jedniček ve stejném pořadí jako graphics.py", true); return false; }
+  pushHistory();
+  for (const B of P.blocks) {
+    if (!B.pair) continue;
+    const fa = d[ORDER.indexOf(B.pair[0])] === "1", fd = d[ORDER.indexOf(B.pair[1])] === "1";
+    B.preview = fa && fd ? "AD" : fa ? "A" : fd ? "D" : "std";
+  }
+  P.flips = d;
+  refresh();
+  return true;
+}
+$("btnFlips").onclick = () => { if (applyFlips($("bFlips").value)) toast("Náhled nastaven podle otočených dílků"); };
+$("btnFlipsReset").onclick = () => { $("bFlips").value = "0".repeat(16); applyFlips($("bFlips").value); };
+$("btnMakePairs").onclick = () => {
+  if (P.blocks.some((B) => B.variants.std.length || (B.variants.one || []).length) &&
+      !confirm("Přidat 8 nových bloků pro dvojice na konec trasy? Stávající bloky zůstanou.")) return;
+  pushHistory();
+  const empty = P.blocks.length === 1 && !P.blocks[0].variants.std.length && !P.blocks[0].pair;
+  if (empty) P.blocks = [];
+  // rameno A zacina u R4 a jede pravou stranou nahoru, pak horni radu
+  for (const a of ["R4", "R3", "R2", "R1", "T4", "T3", "T2", "T1"]) P.blocks.push(newBlock({ name: a + " + " + OPPOSITE[a], pair: [a, OPPOSITE[a]] }));
+  selectBlock(empty ? 0 : edit.b, "std");
+  toast("Bloky vytvořené. Pořadí si uprav tlačítky Nahoru a Dolů.");
+};
+
+function renderBlockTab() {
+  const B = P.blocks[edit.b], rb = compiled.route.blocks[edit.b], focus = document.activeElement;
+  const set = (id, v) => { if ($(id) !== focus) $(id).value = v; };
+  $("blockTitle").textContent = "Blok " + (edit.b + 1) + " z " + P.blocks.length;
+  set("bName", B.name);
+  if (!$("bPair").options.length)
+    $("bPair").innerHTML = `<option value="">žádná (společný blok)</option>` + BRICKS.map((b) => `<option value="${b.name}">${b.name} na rameni A, ${OPPOSITE[b.name]} na rameni D</option>`).join("");
+  $("bPair").value = B.pair ? B.pair[0] : "";
+  $("bVarGroup").hidden = !B.pair;
+  document.querySelectorAll("#bPreview button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.pv === (B.pair ? B.preview : "std")));
+  const J = B.junction;
+  set("bJr", J ? J.r : ""); set("bJa", J ? J.a1 : "");
+  $("bJr").placeholder = $("bJa").placeholder = "není";
+  set("bJmode", B.jmode || "D");
+  if (!$("bJv").options.length) fillSpeedSelect($("bJv"), B.jv || "fast"); else set("bJv", B.jv || "fast");
+  // varovani: vule na konci bloku podle varianty
+  const w = [...rb.warn];
+  if (B.pair && B.junction && (P.calib.backlash > 0 || bmA() > 0)) {
+    const E = ["std", "A", "D", "AD"].map((k) => blockCmds(B, k, rb.start).end);
+    const spread = (k) => { const v = E.map((e) => e[k] ?? 0); return Math.max(...v) - Math.min(...v); };
+    if (P.calib.backlash > 0 && spread("s") > 2) w.push("varianty přijíždějí na navazovací bod z různých stran, kvůli vůli se další blok může posunout. Dojeď na bod ve všech variantách stejným směrem rotoru.");
+    if (bmA() > 0 && (spread("s1") > 2 || spread("s2") > 2)) w.push("ramena přijíždějí na navazovací bod v různých variantách z různých stran (ven / dovnitř), kvůli vůli ramen se další blok může posunout. Dojeď na bod ve všech variantách stejným směrem ramen.");
+  }
+  $("blockWarn").hidden = !w.length; $("blockWarn").textContent = [...new Set(w)].join(". ");
+  set("bFlips", P.flips || "0".repeat(16));
+  const showStart = edit.b === 0 && !!B.pair;
+  $("bStartGroup").hidden = !showStart;
+  if (showStart) {
+    const o = B.startOne;
+    set("bSr", o ? o.r : ""); set("bSa1", o ? o.a1 : ""); set("bSa2", o ? o.a2 : "");
+    $("bStartInfo").textContent = o ? "Otočený D startuje se stejným rotorem a prohozenými rameny (A " + o.a2 + ", D " + o.a1 + "), oba otočené s ramenem D jako A."
+                                    : "Teď startují všechny varianty stejně jako standard (vše na 0).";
+    $("btnStartRobot").disabled = !robot.connected;
+  }
+  $("btnBlockUp").disabled = edit.b === 0; $("btnBlockDown").disabled = edit.b === P.blocks.length - 1;
+}
+
+// ================================================================ simulace fyziky dilku (v2)
+/** otocene dilky podle nahledu (16 cisel v poradi graphics.py) -> pole podle poradi simulace */
+function simFlips() {
+  const d = P.flips || "0".repeat(16);
+  return SIM_NAMES.map((n) => d[ORDER.indexOf(n)] === "1");
+}
+function simStartPieces() { return SIM.startPieces(simUI.layout, simFlips()); }
+/** snimek simulace, ktery se ma kreslit (nebo null) */
+function simShown() {
+  const r = simUI.result;
+  return SIM && simUI.show && r && r.frames.length ? r.frames[Math.min(simUI.frame, r.frames.length - 1)] : null;
+}
+/**
+ * Cela trasa (varianty z nahledu) -> body pro simulaci [uhel rotoru, vysuv A mm, vysuv D mm, doba s].
+ * Kazdy prikaz se rozseka po 50 ms podle rozjezdu a brzdeni kazdeho motoru zvlast (jako na robotu:
+ * motory jedou kazdy svou rychlosti), mezi body linearne. Vule rotoru je zapoctena v uhlu.
+ */
+function buildTraj(starts) {          // starts (volitelne pole): sem se zapise cas zacatku kazdeho prikazu [s]
+  const C = P.calib, route = compiled.route;
+  let cur = { ...route.blocks[0].start };
+  let elapsed = 0;
+  // vysuv ramen do fyziky = skutecna poloha ramene (motor + vule ramene)
+  const pt = (st, dur) => { elapsed += dur; return [90 - heading(hub(st)), radius(armEff(st, 1)) * 10, radius(armEff(st, 2)) * 10, dur]; };
+  const traj = [pt(cur, 0)];
+  const sg = (x) => (x < 0 ? -1 : 1);
+  for (const c of route.cmds) {
+    if (starts) starts.push(elapsed);
+    if (c.raw) { traj.push(pt(cur, C.over / 1000)); continue; }
+    const to = c.t === "R" ? { ...cur, r: c.to.r } : c.t === "A" ? { ...cur, a1: c.to.a1, a2: c.to.a2 } : c.to;
+    const V = c.t === "D" ? syncV(cur, to, c.V) : c.V;      // D = plynuly 2D
+    const A = C.acc, pr = profile(to.r - cur.r, V[0], A), p1 = profile(to.a1 - cur.a1, V[1], A), p2 = profile(to.a2 - cur.a2, V[2], A);
+    // presny prubeh motoru po 50 ms, mezi body linearne ('lin')
+    const T = Math.max(pr.T, p1.T, p2.T), n = Math.ceil(T / 0.05);
+    let s = cur.s, lastR = cur.r;
+    let s1 = cur.s1 ?? armSigma0(), s2 = cur.s2 ?? armSigma0(), last1 = cur.a1, last2 = cur.a2;
+    for (let k = 1; k <= n; k++) {
+      const t = T * k / n, r = cur.r + sg(to.r - cur.r) * pr.at(t);
+      s = slackAfter(s, r - lastR); lastR = r;
+      const a1 = cur.a1 + sg(to.a1 - cur.a1) * p1.at(t), a2 = cur.a2 + sg(to.a2 - cur.a2) * p2.at(t);
+      s1 = armSlackAfter(s1, a1 - last1); last1 = a1;
+      s2 = armSlackAfter(s2, a2 - last2); last2 = a2;
+      const q = pt({ r, s, a1, a2, s1, s2 }, T / n);
+      q.push("lin"); traj.push(q);
+    }
+    cur = { r: to.r, a1: to.a1, a2: to.a2, s: slackAfter(s, to.r - lastR),
+            s1: armSlackAfter(s1, to.a1 - last1), s2: armSlackAfter(s2, to.a2 - last2) };
+    if (C.over > 0) traj.push(pt(cur, C.over / 1000));
+  }
+  return traj;
+}
+let simWorker = null;
+function runSim() {
+  if (!SIM) { toast("Simulace se nenačetla (chybí planner/static/sim)", true); return; }
+  if (!simWorker) {
+    try { simWorker = new Worker("simworker.js"); }
+    catch (e) { toast("Simulace potřebuje spuštěný server (python planner/server.py)", true); return; }
+    simWorker.onmessage = (ev) => {
+      const r = ev.data;
+      if (r.id !== simUI.jobId) return;                // starsi vypocet, mezitim se trasa zmenila
+      simUI.running = false;
+      if (!r.ok) { toast("Simulace spadla: " + r.error, true); renderSim(); return; }
+      simUI.result = r; simUI.stale = false;
+      // novy / zmeneny pohyb: skocit v prehravaci na jeho zacatek a prehrat ho; jinak ukazat konecny stav
+      const job = simUI.pending, last = r.frames.length - 1;
+      let jump = -1;
+      if (job && job.changed >= 0 && job.changed < job.starts.length) {
+        const t0 = job.starts[job.changed];
+        jump = r.frames.findIndex((f) => f.t >= t0 - 1e-6);
+      }
+      simUI.lastKeys = job ? job.keys : null;
+      if (jump >= 0 && jump < last) { simUI.frame = jump; simUI.playing = true; }
+      else { simUI.frame = last; simUI.playing = false; }
+      renderSim(); renderMap();
+    };
+  }
+  simUI.jobId++;
+  simUI.running = true;
+  const starts = [], traj = buildTraj(starts);
+  // ktery prikaz je prvni jiny nez pri minule simulaci (-1 = prvni simulace nebo zadny rozdil v prikazech)
+  const keys = compiled.route.cmds.map((c) => JSON.stringify([c.t, c.to, c.V, c.entry]));
+  let changed = -1;
+  if (simUI.lastKeys) {
+    const old = simUI.lastKeys, n = Math.min(old.length, keys.length);
+    let i = 0;
+    while (i < n && old[i] === keys[i]) i++;
+    if (i < keys.length) changed = i;                 // pridany / upraveny / vlozeny pohyb
+  }
+  simUI.pending = { keys, starts, changed };
+  simWorker.postMessage({ id: simUI.jobId, pieces: simStartPieces(), traj, layout: simUI.layout, fps: 20,
+                          params: simUI.noise ? { seed: simUI.seed } : {} });
+  renderSim();
+}
+function renderSim() {
+  if (!SIM) { $("simNote").hidden = false; return; }
+  $("simLayout").value = simUI.layout;
+  $("simRun").disabled = simUI.running;
+  $("simRun").textContent = simUI.running ? "Počítám…" : "Simulovat trasu";
+  const r = simUI.result, out = $("simOut");
+  if (!r) out.innerHTML = `<span class="hint">Zatím nesimulováno. Simuluje se celá trasa ve variantách z náhledu a dílky otočené podle 16 čísel v záložce Blok.</span>`;
+  else {
+    const g = r.groups.filter((x) => x.n > 1).map((x) => x.n + (x.closed ? " uzavřená" : "")).join(", ") || "žádné spoje";
+    let html = `<div class="score"><b>${r.total}</b> bodů</div><div class="hint">skupiny: ${esc(g)}<br>jízda ${fmt(r.frames[r.frames.length - 1].t)} s, výpočet ${fmt(r.ms / 1000)} s</div>`;
+    if (r.slotErr) html += `<div class="slots">${r.slotErr.map((e, i) => `<span class="${e <= 5 ? "ok" : e <= 15 ? "mid" : "bad"}" title="cílové místo ${i + 1}">${Math.round(e)}</span>`).join("")}</div><div class="hint">odchylka od cílových míst v mm (plán ${simUI.layout}, do 5 mm se spoj počítá)</div>`;
+    if (simUI.stale) html += `<div class="note warn">Trasa se od simulace změnila.</div>`;
+    out.innerHTML = html;
+  }
+  // prehravac pod mapou
+  const bar = $("simBar");
+  bar.hidden = !r || !simUI.show;
+  document.querySelector(".stage").classList.toggle("sim-on", !bar.hidden);
+  if (r) {
+    $("simT").max = r.frames.length - 1; $("simT").value = simUI.frame;
+    $("simTl").textContent = fmt(r.frames[Math.min(simUI.frame, r.frames.length - 1)].t) + " s";
+    $("simPlay").textContent = simUI.playing ? "Pauza" : "Přehrát";
+    $("simSpeed").textContent = simUI.speed + "×";
+    $("simScore").textContent = r.total + " b.";
+  }
+}
+/** prehrat / zastavit video simulace (tlacitko Prehrat i mezernik); na konci zacne od zacatku */
+function toggleSimPlay() {
+  if (!simUI.result || !simUI.show) return;
+  if (!simUI.playing && simUI.frame >= simUI.result.frames.length - 1) simUI.frame = 0;
+  simUI.playing = !simUI.playing; renderSim();
+}
+let simAutoTimer = null;
+/** trasa se zmenila (novy / upraveny pohyb...): oznacit vysledek jako stary, pri auto rovnou prepocitat */
+function simRouteChanged() {
+  if (simUI.result) simUI.stale = true;
+  // auto simuluje i uplne poprve (bez predchoziho vysledku); prazdnou trasu nema smysl pocitat
+  if (simUI.auto && SIM && compiled.route.cmds.length) {
+    clearTimeout(simAutoTimer);
+    simAutoTimer = setTimeout(runSim, 700);
+  }
+}
+(function simLoop() {
+  if (simUI.playing && simUI.result) {
+    simUI.frame = Math.min(simUI.result.frames.length - 1, simUI.frame + simUI.speed);   // speed = video boost
+    if (simUI.frame >= simUI.result.frames.length - 1) simUI.playing = false;
+    renderMap(); renderSim();
+  }
+  setTimeout(simLoop, 50);                              // 20 snimku/s = realny cas
+})();
+if (SIM) {
+  $("simLayout").innerHTML = Object.keys(SIM.VARIANTS).map((k) => `<option value="${k}">${k}</option>`).join("");
+  $("simLayout").onchange = () => { simUI.layout = $("simLayout").value; simUI.result = null; renderSim(); renderMap(); };
+  $("simSlots").onchange = () => { simUI.slots = $("simSlots").checked; renderMap(); };
+  $("simShow").onchange = () => { simUI.show = $("simShow").checked; renderSim(); renderMap(); };
+  $("simAuto").onchange = () => { simUI.auto = $("simAuto").checked; if (simUI.auto) runSim(); };
+  $("simNoise").onchange = () => { simUI.noise = $("simNoise").checked; };
+  $("simSeed").onchange = () => { simUI.seed = Math.max(1, +$("simSeed").value || 1); };
+  $("simRun").onclick = runSim;
+  $("simPlay").onclick = toggleSimPlay;
+  // video boost: rychlost prehravani 1x -> 2x -> 4x -> 8x -> 1x
+  $("simSpeed").onclick = () => {
+    const S = [1, 2, 4, 8];
+    simUI.speed = S[(S.indexOf(simUI.speed) + 1) % S.length];
+    renderSim();
+  };
+  $("simT").oninput = () => { simUI.frame = +$("simT").value; simUI.playing = false; renderMap(); renderSim(); };
+  $("simHide").onclick = () => { simUI.show = false; $("simShow").checked = false; renderSim(); renderMap(); };
+}
+
+// ================================================================ zalozky
+function showTab(name) {
+  document.querySelectorAll(".tabs button").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === name));
+  document.querySelectorAll(".pane").forEach((p) => p.classList.toggle("on", p.id === "pane-" + name));
+}
+document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => showTab(b.dataset.tab));
+
+// ================================================================ kalibrace
+const CAL_FIELDS = { cPx: "px", cPy: "py", cTh0: "th0", cRotM: "rotM", cR0: "R0", cArmM: "armM", cAMin: "aMin", cAMax: "aMax",
+                     cBack: "backlash", cArmBack: "armBack", cAcc: "acc", cOver: "over" };
+function renderCalib(full) {
+  const C = P.calib, focus = document.activeElement;
+  for (const [id, k] of Object.entries(CAL_FIELDS)) if ($(id) !== focus) $(id).value = +(+C[k]).toFixed(3);
+  $("cRotDir").checked = C.rotDir < 0;
+  $("cArmDir").checked = C.armDir < 0;
+  if ($("cSlack") !== focus) $("cSlack").value = String(C.slack0);
+  if ($("cArmSlack") !== focus) $("cArmSlack").value = String(C.armSlack0 || 0);
+  if (full !== false || !$("cBrick").options.length)
+    $("cBrick").innerHTML = BRICKS.map((b) => `<option>${b.name}</option>`).join("");
+  $("anchorList").innerHTML = P.anchors.length ? P.anchors.map((a, i) =>
+    `<div><span>${a.brick}: rameno ${a.arm === 2 ? "D" : "A"} ${round(a.a)}, hřídel ${round(a.H)}</span><button class="btn small" data-del="${i}" aria-label="Odebrat">Odebrat</button></div>`).join("")
+    : `<div class="hint" style="border:0;background:none;padding:0">Zatím nic. Potřeba jsou aspoň 2 body u různých dílků.</div>`;
+  $("btnAnchorSel").disabled = sel < 0 || !P.steps[sel] || P.steps[sel].mode === "raw";
+  $("btnAnchorRobot").disabled = !robot.connected;
+}
+for (const [id, k] of Object.entries(CAL_FIELDS)) {
+  $(id).addEventListener("change", () => {
+    const v = parseFloat(String($(id).value).replace(",", "."));
+    if (!Number.isFinite(v) || ((k === "rotM" || k === "armM") && v === 0)) { renderCalib(); return; }
+    pushHistory(); P.calib[k] = v; refresh();
+  });
+}
+$("cRotDir").onchange = () => { pushHistory(); P.calib.rotDir = $("cRotDir").checked ? -1 : 1; refresh(); };
+$("cArmDir").onchange = () => { pushHistory(); P.calib.armDir = $("cArmDir").checked ? -1 : 1; refresh(); };
+$("cSlack").onchange = () => { pushHistory(); P.calib.slack0 = +$("cSlack").value; refresh(); };
+$("cArmSlack").onchange = () => { pushHistory(); P.calib.armSlack0 = +$("cArmSlack").value; refresh(); };
+$("btnCalibReset").onclick = () => {
+  if (!confirm("Vrátit kalibraci na změřené hodnoty?")) return;
+  pushHistory(); P.calib = defaultCalib(); refresh(); toast("Kalibrace vrácena na změřené hodnoty");
+};
+$("anchorList").addEventListener("click", (ev) => {
+  const d = ev.target.dataset.del; if (d === undefined) return;
+  pushHistory(); P.anchors.splice(+d, 1); refresh();
+});
+$("btnAnchorSel").onclick = () => {
+  if (sel < 0) return;
+  const st = compiled.states[sel];
+  pushHistory(); P.anchors.push({ brick: $("cBrick").value, H: hub(st), arm: activeArm, a: armEff(st, activeArm) }); refresh();
+};
+$("btnAnchorRobot").onclick = () => {
+  if (!robot.state) return;
+  const st = robotState();
+  pushHistory(); P.anchors.push({ brick: $("cBrick").value, H: hub(st), arm: activeArm, a: armEff(st, activeArm) }); refresh();
+};
+
+/**
+ * najde kalibraci, ktera nejlip posadi kotvy na jejich dilky.
+ * Kotva = {brick, H (hridel v motorovych stupnich), a (stupne ramene), arm}.
+ * Hleda smer pri rotoru 0, smer rotoru, R0, smer ramene (+ prevod ramene, + stred); bocni posun drzi.
+ */
+function fitCalibration(fitPivot, fitArm) {
+  const A = P.anchors.map((a) => ({ ...a, b: BRICKS.find((x) => x.name === a.brick) })).filter((a) => a.b && Number.isFinite(a.H));
+  if (A.length < 2) return null;
+  const C = P.calib, s0 = sigma0();
+  const aSpread = Math.max(...A.map((a) => a.a)) - Math.min(...A.map((a) => a.a));
+  const regress = fitArm && aSpread > 100;
+  let best = null;
+  const tryPivot = (pxv, pyv) => {
+    // geometrie kazde kotvy vuci zkusmemu stredu: rho (bez posunu) a smer ramene 1
+    const G = A.map((a) => {
+      let dx = a.b.x - pxv, dy = a.b.y - pyv;
+      if (a.arm === 2) { dx = -dx; dy = -dy; }
+      const d = Math.hypot(dx, dy), rho = Math.sqrt(Math.max(d * d - TOOL_OFF * TOOL_OFF, 0.01));
+      return { rho, h: deg(Math.atan2(dx, -dy)) - deg(Math.atan2(TOOL_OFF, rho)) };
+    });
+    let armOpts;
+    if (regress) {
+      const n = A.length, ma = A.reduce((t, a) => t + a.a, 0) / n, mr = G.reduce((t, g) => t + g.rho, 0) / n;
+      let sxy = 0, sxx = 0;
+      A.forEach((a, i) => { sxy += (a.a - ma) * (G[i].rho - mr); sxx += (a.a - ma) ** 2; });
+      const k = sxy / sxx;
+      if (!Number.isFinite(k) || Math.abs(k) < 1e-6) return;
+      armOpts = [{ ad: Math.sign(k), armM: 1 / Math.abs(k), R0: mr - k * ma }];
+    } else {
+      armOpts = [1, -1].map((ad) => ({ ad, armM: C.armM, R0: A.reduce((t, a, i) => t + G[i].rho - ad * a.a / C.armM, 0) / A.length }));
+    }
+    for (const rd of [1, -1]) for (const o of armOpts) {
+      let sx = 0, sy = 0;
+      A.forEach((a, i) => { const phi = G[i].h - rd * (a.H - s0) * 360 / C.rotM; sx += Math.cos(rad(phi)); sy += Math.sin(rad(phi)); });
+      const th0 = deg(Math.atan2(sy, sx));
+      let err = 0;
+      for (const a of A) {
+        const hArm = th0 + rd * (a.H - s0) * 360 / C.rotM + (a.arm === 2 ? 180 : 0), rho = o.R0 + o.ad * a.a / o.armM;
+        const t = rad(hArm);
+        const x = pxv + rho * Math.sin(t) + TOOL_OFF * Math.cos(t), y = pyv - rho * Math.cos(t) + TOOL_OFF * Math.sin(t);
+        err += (x - a.b.x) ** 2 + (y - a.b.y) ** 2;
+      }
+      if (!best || err < best.err) best = { err, th0, R0: o.R0, rotDir: rd, armDir: o.ad, armM: o.armM, px: pxv, py: pyv };
+    }
+  };
+  if (fitPivot && A.length >= 3) {
+    for (let dx = -8; dx <= 8; dx += 0.5) for (let dy = -8; dy <= 8; dy += 0.5) tryPivot(C.px + dx, C.py + dy);
+  } else tryPivot(C.px, C.py);
+  if (!best) return null;
+  best.rms = Math.sqrt(best.err / A.length);
+  best.armFitted = regress;
+  best.armSkipped = fitArm && !regress;
+  return best;
+}
+$("btnFitCalib").onclick = () => {
+  const r = fitCalibration($("cFitPivot").checked, $("cFitArm").checked);
+  if (!r) { toast("Přiřaď aspoň 2 body ke dvěma různým dílkům", true); return; }
+  pushHistory();
+  Object.assign(P.calib, { th0: +(((r.th0 % 360) + 360) % 360).toFixed(2), R0: +r.R0.toFixed(2), rotDir: r.rotDir,
+                           armDir: r.armDir, armM: +r.armM.toFixed(3), px: +r.px.toFixed(2), py: +r.py.toFixed(2) });
+  refresh();
+  $("fitResult").textContent = `Hotovo. Body sedí na dílky s průměrnou odchylkou ${fmt(r.rms)} cm.`
+    + (r.armSkipped ? " Převod ramene jsem nechal, body mají skoro stejné rameno." : "")
+    + (r.rms > 4 ? " To je dost, zkontroluj, jestli jsou body přiřazené ke správným dílkům." : "");
+};
+
+// podklad hriste
+$("bgFile").onchange = () => {
+  const f = $("bgFile").files[0]; if (!f) return;
+  const rd = new FileReader();
+  rd.onload = () => { bgImage = rd.result; try { localStorage.setItem("spinner-bg", bgImage); } catch (e) { toast("Obrázek je moc velký na uložení, po obnovení stránky zmizí", true); } renderMap(); };
+  rd.readAsDataURL(f);
+};
+$("btnBgClear").onclick = () => { bgImage = null; localStorage.removeItem("spinner-bg"); renderMap(); };
+$("bgOpacity").oninput = () => { bgOpacity = +$("bgOpacity").value; localStorage.setItem("spinner-bg-op", bgOpacity); renderMap(); };
+
+// ================================================================ import / export
+function renderExport() {
+  const { warn } = exportKind === "blocks" ? exportBlocks() : exportEntries();
+  document.querySelectorAll("#exKind button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.kind === exportKind));
+  $("exFormat").hidden = exportKind === "blocks";
+  $("exPreview").value = exportText($("exVar").value || "Move_log");
+  $("exWarn").hidden = !warn.length; $("exWarn").textContent = warn.join(". ");
+  document.querySelectorAll("#exFormat button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.fmt === exportFormat));
+}
+document.querySelectorAll("#exFormat button").forEach((b) => b.onclick = () => { exportFormat = b.dataset.fmt; P.export.format = exportFormat; renderExport(); });
+$("exVar").oninput = () => { if (exportKind === "flat") P.export.var = $("exVar").value; renderExport(); };
+$("exFile").oninput = () => { if (exportKind === "flat") P.export.file = $("exFile").value; };
+$("btnCopy").onclick = async () => {
+  try { await navigator.clipboard.writeText($("exPreview").value); toast("Log zkopírovaný"); }
+  catch (e) { $("exPreview").select(); toast("Označeno, zkopíruj Ctrl+C"); }
+};
+document.querySelectorAll("#exKind button").forEach((b) => b.onclick = () => {
+  exportKind = b.dataset.kind;
+  $("exFile").value = exportKind === "blocks" ? "Blocks_log.py" : (P.export.file || "Main_Log.py");
+  $("exVar").value = exportKind === "blocks" ? "BLOCKS" : (P.export.var || "Move_log");
+  renderExport();
+});
+$("btnExport").onclick = async () => {
+  const body = exportKind === "blocks"
+    ? { file: $("exFile").value, var: $("exVar").value, blocks: exportBlocks().blocks, calib: exportCalib() }
+    : { file: $("exFile").value, var: $("exVar").value, entries: exportEntries().entries, calib: exportCalib() };
+  const r = await api("/api/export", body);
+  if (r.ok) toast(`Uloženo do ${r.file} jako ${$("exVar").value}` + (r.backup ? `. Záloha: ${r.backup}` : ""));
+  else toast("Neuloženo: " + r.error, true);
+  loadLogList();
+};
+
+let logCache = {}, calibCache = {};
+async function loadLogList() {
+  const file = $("ioFile").value || "Main_Log.py";
+  const r = await api("/api/logs?file=" + encodeURIComponent(file));
+  logCache = r.ok ? r.logs : {};
+  calibCache = (r.ok && r.calibs) || {};
+  const names = Object.keys(logCache);
+  $("ioVar").innerHTML = names.length ? names.map((n) => `<option value="${n}">${n} (${logCache[n].length})</option>`).join("")
+    : `<option value="">nic k načtení</option>`;
+}
+$("ioFile").onchange = () => { $("ioPickName").textContent = ""; loadLogList(); };
+$("btnIoPick").onclick = () => $("ioPick").click();
+$("ioPick").onchange = async () => {
+  const f = $("ioPick").files[0]; if (!f) return;
+  $("ioPick").value = "";                       // stejny soubor jde vybrat znovu
+  const r = await api("/api/logs_text", { text: await f.text() });
+  if (!r.ok) { toast("Soubor " + f.name + " se nedá přečíst: " + r.error, true); return; }
+  logCache = r.logs;
+  calibCache = r.calibs || {};
+  const names = Object.keys(logCache);
+  $("ioVar").innerHTML = names.length ? names.map((n) => `<option value="${n}">${n} (${logCache[n].length})</option>`).join("")
+    : `<option value="">nic k načtení</option>`;
+  $("ioPickName").textContent = "z počítače: " + f.name;
+  toast(names.length ? `${f.name}: ${names.length} logů` : `V ${f.name} není žádný log`, !names.length);
+};
+function doImport(entries, mode, calib) {
+  if (!entries || !entries.length) { toast("Log je prázdný", true); return; }
+  pushHistory();
+  importMode = mode;
+  // kalibrace + start ulozene s logem: jen pri nahrazeni trasy v prvnim bloku
+  const calibLoaded = mode === "replace" && edit.b === 0 && applyCalib(calib);
+  if (calibLoaded) compiled = compile();         // importEntries vychazi z noveho startu
+  const steps = importEntries(entries);
+  if (mode === "replace") { P.steps.splice(0, P.steps.length, ...steps); sel = -1; } else { P.steps.push(...steps); }
+  refresh(true);
+  fitView(); renderMap();
+  const raw = steps.filter((s) => s.mode === "raw").length;
+  toast(`Načteno ${steps.length} příkazů` + (calibLoaded ? " i s kalibrací a startem" : "") + (raw ? `, ${raw} neumím zobrazit (projdou beze změny)` : "")
+        + (importWarn.size ? ". Pozor: " + [...importWarn].join("; ") : ""));
+}
+$("btnImportReplace").onclick = () => doImport(logCache[$("ioVar").value], "replace", calibCache[$("ioVar").value]);
+$("btnImportAppend").onclick = () => doImport(logCache[$("ioVar").value], "append");
+$("btnImportPaste").onclick = async () => {
+  const r = await api("/api/parse", { text: $("ioPaste").value });
+  if (!r.ok) { toast("Text se nedá přečíst: " + r.error, true); return; }
+  doImport(r.entries, "replace");
+};
+
+// ================================================================ projekty
+async function saveProject() {
+  P.name = $("projName").value.trim() || "trasa";
+  const r = await api("/api/project", { name: P.name, project: JSON.parse(serializeProject()) });
+  toast(r.ok ? `Projekt uložen do planner/projects/${P.name}.json` : "Neuloženo: " + r.error, !r.ok);
+}
+function loadProject(o) {
+  P = Object.assign(defaultProject(), o);
+  P.calib = Object.assign(defaultCalib(), o.calib || {});
+  delete P.calib.off;                      // posun packy je vzdy z DominoSim.TOOL, starou hodnotu z projektu nepouzivat
+  const mkSteps = (arr) => (arr || []).map((s) => { const c = { ...s }; delete c.id; return newStep(c); });
+  if (o.blocks && o.blocks.length) {
+    P.blocks = o.blocks.map((b) => { const c = { ...b }; delete c.id;
+      return newBlock({ ...c, variants: { std: mkSteps(b.variants && b.variants.std), one: mkSteps(b.variants && b.variants.one) } }); });
+  } else {
+    P.blocks = [newBlock({ name: "Blok 1", variants: { std: mkSteps(o.steps), one: [] } })];   // stary projekt bez bloku
+  }
+  delete P.steps;
+  edit.b = 0; edit.v = "std";
+  bindSteps();
+  exportFormat = (P.export && P.export.format) || "dict";
+  $("projName").value = P.name;
+  $("exFile").value = P.export.file || "Main_Log.py";
+  $("exVar").value = P.export.var || "Move_log";
+  undoStack = []; redoStack = []; sel = -1;
+  refresh(true); renderCalib(true);
+}
+$("btnSave").onclick = saveProject;
+$("btnOpen").onclick = async () => {
+  const r = await api("/api/projects");
+  const list = $("openList");
+  if (!r.ok) list.innerHTML = `<div class="note warn">${esc(r.error)}</div>`;
+  else if (!r.projects.length) list.innerHTML = `<div class="hint">Zatím žádný uložený projekt.</div>`;
+  else list.innerHTML = r.projects.map((n) => `<button class="btn" data-open="${esc(n)}" style="text-align:left">${esc(n)}</button>`).join("");
+  $("openDlg").showModal();
+};
+$("openList").addEventListener("click", async (ev) => {
+  const n = ev.target.dataset.open; if (!n) return;
+  const r = await api("/api/project?name=" + encodeURIComponent(n));
+  if (r.ok) { loadProject(r.project); $("openDlg").close(); toast("Otevřeno: " + n); }
+  else toast(r.error, true);
+});
+$("openClose").onclick = () => $("openDlg").close();
+$("projName").onchange = () => { P.name = $("projName").value; };
+
+// ================================================================ robot naziva
+function setRobotUI() {
+  $("btnConnect").disabled = robot.connected;
+  $("btnDisconnect").disabled = !robot.connected;
+  document.querySelectorAll("[data-jog]").forEach((b) => (b.disabled = !robot.connected));
+  ["btnZero", "btnHome", "btnPlaySel", "btnPlayBlock", "btnPlayAll", "btnStop"].forEach((id) => ($(id).disabled = !robot.connected));
+  renderTop(); syncInspector(); renderCalib(false);
+}
+async function connect() {
+  const typed = $("lHost").value.trim();
+  $("liveNote").textContent = typed ? "Připojuji se k " + typed + "…" : "Hledám kostku…";
+  $("btnConnect").disabled = true;
+  const r = await api("/api/robot/connect", { host: typed });
+  if (!r.ok) {
+    $("btnConnect").disabled = false;
+    $("liveNote").textContent = "Nepřipojeno: " + r.error;
+    return;
+  }
+  robot.connected = true;
+  localStorage.setItem("spinner-host", typed);
+  $("liveNote").textContent = "Připojeno" + (r.found ? " (kostka nalezena na " + r.host + ")" : "") + ". Rameno robota je v mapě vidět purpurově.";
+  robot.timer = setInterval(poll, 250);
+  setRobotUI();
+}
+async function disconnect() {
+  robot.abort = true;
+  clearInterval(robot.timer);
+  await api("/api/robot/disconnect", {});
+  robot.connected = false; robot.state = null; robot.s = null; robot.playing = false;
+  $("liveNote").textContent = "Odpojeno.";
+  setRobotUI(); renderMap();
+}
+let polling = false;
+async function poll() {
+  if (polling) return;
+  polling = true;
+  const r = await api("/api/robot/state");
+  polling = false;
+  if (!r.ok) { lostRobot(r.error); return; }
+  setRobotState(r);
+  renderMap();
+}
+/** novy stav z kostky; dopocita vuli rotoru podle toho, kam se motor hnul */
+function setRobotState(r) {
+  if (robot.s === null || !robot.state) { robot.s = sigma0(); robot.s1 = robot.s2 = armSigma0(); }
+  else {
+    robot.s = slackAfter(robot.s, r.r - robot.state.r);
+    robot.s1 = armSlackAfter(robot.s1, r.a1 - robot.state.a1);
+    robot.s2 = armSlackAfter(robot.s2, r.a2 - robot.state.a2);
+  }
+  robot.state = r;
+  $("lR").textContent = r.r; $("lA1").textContent = r.a1; $("lA2").textContent = r.a2;
+}
+function robotState() {
+  return { r: robot.state.r, a1: robot.state.a1, a2: robot.state.a2, s: robot.s ?? sigma0(),
+           s1: robot.s1 ?? armSigma0(), s2: robot.s2 ?? armSigma0() };
+}
+function lostRobot(err) {
+  if (!robot.connected) return;
+  clearInterval(robot.timer);
+  robot.connected = false; robot.state = null; robot.abort = true; robot.playing = false;
+  $("liveNote").textContent = "Spojení s robotem spadlo: " + err;
+  toast("Spojení s robotem spadlo", true);
+  setRobotUI(); renderMap();
+}
+async function sendMove(to, V) {
+  const r = await api("/api/robot/cmd", { op: "move", r: to.r, a1: to.a1, a2: to.a2, v: V });
+  if (!r.ok) lostRobot(r.error);
+  return r.ok;
+}
+async function stopRobot() {
+  robot.abort = true;
+  // ceka-li prehravani na Enter, pustit ho dal, at uvidi abort a skonci (jinak by viselo navzdy)
+  if (robot.waitEnter) { const f = robot.waitEnter; robot.waitEnter = null; f(); }
+  if (robot.connected) await api("/api/robot/cmd", { op: "stop" });
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function waitDone() {
+  await sleep(120);
+  for (;;) {
+    if (robot.abort || !robot.connected) return false;
+    const r = await api("/api/robot/cmd", { op: "state" });
+    if (!r.ok) { lostRobot(r.error); return false; }
+    setRobotState(r);
+    if (r.done) return true;
+    await sleep(80);
+  }
+}
+/** provede seznam prikazu na robotovi jeden po druhem (jako manual_drive pri prehravani) */
+let runDone = Promise.resolve();         // konec prave bezici jizdy (Domu na nej pocka)
+function runCmds(cmds) {
+  if (!robot.connected) { toast("Robot není připojený", true); return runDone; }
+  if (robot.playing !== false) { toast("Robot už jede, nejdřív STOP", true); return runDone; }
+  runDone = runCmdsInner(cmds).catch((e) => toast("Jízda spadla: " + e.message, true))
+    .finally(() => { robot.playing = false; robot.playBlock = null; robot.waitEnter = null; refresh(); });
+  return runDone;
+}
+async function runCmdsInner(cmds) {
+  robot.abort = false;
+  robot.playing = -1;                      // hned obsazeno, at se dve jizdy nepotkaji
+  for (const c of cmds) {
+    if (robot.abort) break;
+    if (c.raw) { toast(`Příkaz ${pyRepr(c.entry)} přeskočen`); continue; }
+    const blk = c.block ?? edit.b, st = c.junction ? -1 : (c.step ?? -1);
+    if (robot.playing !== st || robot.playBlock !== blk) {
+      robot.playing = st; robot.playBlock = blk;
+      if (blk === edit.b && st >= 0 && (c.block === undefined || compiled.route.blocks[blk].base === (edit.v === "one" ? "one" : "std"))) sel = st;
+      refresh(true);
+    }
+    // D = plynuly 2D: rychlosti dopocitat od skutecne polohy robota (jako _2D v main.py)
+    const V = c.t === "D" && robot.state ? syncV(robot.state, c.to, c.V) : c.V;
+    if (!(await sendMove(c.to, V))) return false;
+    if (!(await waitDone())) return false;
+    await sleep(P.calib.over);
+    const nx = cmds[cmds.indexOf(c) + 1];
+    const last = !nx || nx.step !== c.step || nx.block !== c.block;
+    if ($("lAsk").checked && last && nx) {
+      toast("Hotovo. Enter = další krok, Esc = stop");
+      await new Promise((res) => (robot.waitEnter = res));
+      if (robot.abort) break;
+    }
+  }
+  return !robot.abort;
+}
+function goHere() {
+  if (sel < 0 || !robot.connected) return;
+  runCmds(compiled.perStep[sel].cmds);
+}
+let followTimer = null;
+function liveFollow() {
+  if (!robot.connected || !$("lFollow").checked || sel < 0 || robot.playing !== false) return;
+  clearTimeout(followTimer);
+  followTimer = setTimeout(() => {
+    const st = compiled.states[sel], n = $("lSpeed").value;
+    const V = [CONST.v[n][0], CONST.v[n][1], CONST.v[n][1]];
+    sendMove(st, V);
+  }, 120);
+}
+$("btnConnect").onclick = connect;
+$("btnDisconnect").onclick = disconnect;
+$("btnStop").onclick = stopRobot;
+$("btnHome").onclick = async () => {
+  // domu = vsechny motory na 0 jednim plynulym D pohybem (STOP / Esc ho zastavi)
+  if (!robot.connected) { toast("Robot není připojený", true); return; }
+  if (robot.playing !== false) { await stopRobot(); await runDone; }     // bezici jizdu nejdriv ukoncit
+  const n = $("lSpeed").value;
+  toast("Robot jede domů (0, 0, 0)");
+  const ok = await runCmds([{ t: "D", to: { r: 0, a1: 0, a2: 0 }, V: [CONST.v[n][0], CONST.v[n][1], CONST.v[n][1]] }]);
+  if (ok) toast("Robot je doma (0, 0, 0)");
+};
+$("btnPlaySel").onclick = () => {
+  if (sel < 0) return;
+  // vybrany blok od vybraneho bodu (upravovana varianta) + dojezd + zbytek trasy
+  const mine = compiled.editRes.cmds.filter((c) => c.junction || (c.step ?? -1) >= sel).map((c) => ({ ...c, block: edit.b }));
+  runCmds([...mine, ...compiled.route.cmds.filter((c) => c.block > edit.b)]);
+};
+$("btnPlayAll").onclick = () => runCmds(compiled.route.cmds);
+$("btnPlayBlock").onclick = () => runCmds(compiled.editRes.cmds.map((c) => ({ ...c, block: edit.b })));
+$("btnZero").onclick = async () => {
+  const st = compiled.route.blocks[0] ? compiled.route.blocks[0].start : startState();
+  const shifted = !sameState(st, P.start);
+  const msg = shifted
+    ? `Robot stojí ve startu pro „${VARIANT_NAME[compiled.route.blocks[0].key]}“ (posunutý start)? Motory se nastaví na rotor ${round(st.r)}, A ${round(st.a1)}, D ${round(st.a2)}.`
+    : "Robot stojí přesně ve standardní startovní poloze? Všechny motory se nastaví na 0.";
+  if (!confirm(msg)) return;
+  const r = await api("/api/robot/cmd", { op: "set_angles", r: round(st.r), a1: round(st.a1), a2: round(st.a2) });
+  if (r.ok) { robot.state = null; robot.s = sigma0(); setRobotState(r); }
+  toast(r.ok ? (shifted ? "Motory nastavené na posunutý start" : "Motory vynulované") : r.error, !r.ok);
+};
+document.querySelectorAll("[data-jog]").forEach((b) => {
+  const go = (on) => {
+    if (!robot.connected) return;
+    const n = $("lSpeed").value, i = b.dataset.jog === "r" ? 0 : 1;
+    api("/api/robot/cmd", on ? { op: "jog", m: b.dataset.jog, speed: CONST.v[n][i] * +b.dataset.dir } : { op: "stop" });
+  };
+  b.addEventListener("pointerdown", () => go(true));
+  b.addEventListener("pointerup", () => go(false));
+  b.addEventListener("pointerleave", (e) => { if (e.buttons) go(false); });
+});
+
+// ================================================================ zpravy
+let toastTimer = null;
+function toast(msg, err) {
+  const t = $("toast");
+  t.textContent = msg; t.classList.toggle("err", !!err); t.classList.add("on");
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("on"), err ? 6000 : 3500);
+}
+
+// ================================================================ start
+async function init() {
+  const cfg = await api("/api/config");
+  SERVER = !!cfg.ok;
+  if (cfg.ok) {
+    CONST = cfg.constants;
+    $("ioFile").innerHTML = (cfg.logfiles.length ? cfg.logfiles : ["Main_Log.py"]).map((f) => `<option>${f}</option>`).join("");
+    if (cfg.logfiles.includes("Main_Log.py")) $("ioFile").value = "Main_Log.py";
+  }
+  fillSpeedSelect($("lSpeed"), CONST.v.quick ? "quick" : speedNames()[0]);
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem("spinner-planner-3")); } catch (e) { /* nic */ }
+  bgImage = localStorage.getItem("spinner-bg");
+  bgOpacity = +(localStorage.getItem("spinner-bg-op") || 0.6); $("bgOpacity").value = bgOpacity;
+  $("lHost").value = localStorage.getItem("spinner-host") || "";
+  loadProject(saved || defaultProject());
+  setRobotUI();
+  if (SERVER) await loadLogList();
+  else toast("Server neběží: export, import a robot nepůjdou. Spusť python planner/server.py", true);
+}
+init();
