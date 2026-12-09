@@ -1156,11 +1156,25 @@ function simSignature() {
   return JSON.stringify([compiled.route.cmds.map((c) => [c.t, c.to, c.V]), compiled.route.blocks[0] && compiled.route.blocks[0].start,
                          P.flips, P.calib, simUI.blockOnly ? edit.b : -1, edit.b, edit.v]);
 }
+/** nastaveni zobrazeni (zaskrtavatka): spolecne pro vsechny mapy, pamatuje se v prohlizeci */
+const VIEW_OPTS = ["optArm2", "optArmsAll", "optReal", "optReach", "simSlots", "simShow", "simAuto", "simBlockOnly", "simNoise"];
+function saveViewOpts() {
+  const o = {}; VIEW_OPTS.forEach((id) => { o[id] = $(id).checked; });
+  try { localStorage.setItem("spinner-view-opts", JSON.stringify(o)); } catch (e) { /* nic */ }
+}
+function restoreViewOpts() {
+  let o = null; try { o = JSON.parse(localStorage.getItem("spinner-view-opts")); } catch (e) { /* nic */ }
+  if (!o) return;
+  VIEW_OPTS.forEach((id) => { if (typeof o[id] === "boolean") $(id).checked = o[id]; });
+  simUI.slots = $("simSlots").checked; simUI.show = $("simShow").checked; simUI.auto = $("simAuto").checked;
+  simUI.blockOnly = $("simBlockOnly").checked; simUI.noise = $("simNoise").checked;
+}
+document.addEventListener("change", (ev) => { if (VIEW_OPTS.includes(ev.target.id)) saveViewOpts(); });
 /** co je zrovna vybrane a otevrene: ulozi se s mapou, po obnoveni stranky je to zase tam */
 let curTab = "point";
 function uiState() {
   return { b: edit.b, v: edit.v, sel, view: [...viewSet], tab: curTab, trim: trimMode, arm: activeArm,
-           exportKind, armsAll: $("optArmsAll").checked, vb: view ? { x: view.x, y: view.y, w: view.w, h: view.h } : null };
+           exportKind, vb: view ? { x: view.x, y: view.y, w: view.w, h: view.h } : null };
 }
 /** withUi: jen pro prohlizec; v souboru mapy (planner/maps, jde do gitu) vyber neni, ten je kazdeho vlastni */
 function serializeProject(withUi = false) { return JSON.stringify(withUi ? { ...P, ui: uiState() } : P, (k, v) => (k === "steps" ? undefined : v)); }
@@ -2194,7 +2208,7 @@ if (SIM) {
     renderSim();
   };
   $("simT").oninput = () => { simUI.frame = +$("simT").value; simUI.playing = false; renderMap(); renderSim(); };
-  $("simHide").onclick = () => { simUI.show = false; $("simShow").checked = false; renderSim(); renderMap(); };
+  $("simHide").onclick = () => { simUI.show = false; $("simShow").checked = false; saveViewOpts(); renderSim(); renderMap(); };
 }
 
 // ================================================================ zalozky
@@ -2600,7 +2614,6 @@ function loadProject(o) {
   undoStack = []; redoStack = [];
   sel = Number.isInteger(ui.sel) && ui.sel < P.steps.length ? ui.sel : -1;
   viewSet = new Set((ui.view || []).filter((i) => Number.isInteger(i) && i >= 0 && i < P.blocks.length));
-  $("optArmsAll").checked = !!ui.armsAll;
   activeArm = ui.arm === 2 ? 2 : 1;
   $("armA").setAttribute("aria-pressed", activeArm === 1); $("armD").setAttribute("aria-pressed", activeArm === 2);
   if (activeArm === 2) $("optArm2").checked = true;
@@ -2835,6 +2848,7 @@ async function init() {
   bgOpacity = +(localStorage.getItem("spinner-bg-op") || 0.6); $("bgOpacity").value = bgOpacity;
   $("lHost").value = localStorage.getItem("spinner-host") || "";
   P = defaultProject();
+  restoreViewOpts();
   const map = (ui && /^[A-D]$/.test(ui.map) && ui.map) || (saved && /^[A-D]$/.test(saved.map) && saved.map) || "A";
   await openMap(map, { legacy: saved });
   if (saved) {                                   // stary jediny projekt: kdyz se nepouzil, schovat k jeho mape
