@@ -105,7 +105,7 @@ function defaultCalib() {
            acc: 2000, over: CONST.safety_delay };
 }
 function defaultProject() {
-  return { version: 3, name: "trasa", map: "A", calib: defaultCalib(), anchors: [], start: { r: 0, a1: 0, a2: 0 },
+  return { version: 3, name: "trasa", map: "A", jauto: 1, calib: defaultCalib(), anchors: [], start: { r: 0, a1: 0, a2: 0 },
            blocks: [newBlock({ name: "Blok 1" })], export: { file: "Main_Log.py", var: "Move_log", format: "dict" } };
 }
 let nextId = 1;
@@ -258,6 +258,25 @@ function resolveJunctions() {
     } else { B.junction = null; B.jPin = null; }
     st = B.junction ? { ...B.junction, ...slacksAfter(end, B.junction) } : end;
   });
+}
+/**
+ * Stare projekty meli navazovaci bod zvlast (konec bloku = dojezd z posledniho kroku). Ted je to posledni bod
+ * standardu, takze se dojezd prevede na normalni posledni krok standardu (trasa zustane stejna).
+ */
+function migrateJunctions() {
+  let st = startState();
+  P.blocks.forEach((B) => {
+    const std = B.variants.std || [], J = B.junction;
+    let end = compileSteps(std, st).end;
+    if (std.length && J && !sameState(end, J)) {
+      const m = B.jmode;
+      std.push(newStep({ mode: m === "RA" || m === "AR" ? m : "D", r: J.r, a1: J.a1, a2: J.a2, v: B.jv || "fast",
+                         pin: B.jPin && !B.jPin.pending && Number.isFinite(B.jPin.x) ? { ...B.jPin } : null }));
+      end = compileSteps(std, st).end;
+    }
+    st = std.length ? end : st;
+  });
+  P.jauto = 1;
 }
 /** posledni krok otoceneho A = kopie posledniho kroku standardu (dojezd na navazovaci bod) */
 function syncOneEnd(B, start) {
@@ -2570,6 +2589,7 @@ function loadProject(o) {
     P.blocks = [newBlock({ name: "Blok 1", variants: { std: mkSteps(o.steps), one: [] } })];   // stary projekt bez bloku
   }
   delete P.steps;
+  if (!o.jauto) migrateJunctions();                      // starsi projekt: navazovaci bod byl zvlast
   const ui = P.ui || {}; delete P.ui;      // co bylo vybrane / otevrene, kdyz se projekt ukladal
   edit.b = Number.isInteger(ui.b) ? ui.b : 0; edit.v = ui.v === "one" ? "one" : "std";
   bindSteps();
