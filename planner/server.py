@@ -15,6 +15,8 @@ Co dela:
   - exportuje log zpet do Main_Log.py (vymeni jen jednu promennou,
     predtim udela zalohu do planner/backups/) nebo do noveho souboru
   - uklada projekty (body, krivky, kalibraci) do planner/projects/*.json
+  - kazda mapa A-D ma svuj projekt planner/maps/MAPA_X.json (jde do gitu, uklada se samo),
+    zalohy v planner/backups/maps/ (jen u tebe)
   - drzi TCP spojeni s kostkou (planner_live.py) a predava prikazy
 """
 
@@ -211,6 +213,76 @@ def safe_repo_path(rel):
     return os.path.join(REPO, rel)
 
 
+MAPS = os.path.join(HERE, "maps")
+MAP_BACKUPS = os.path.join(BACKUPS, "maps")
+MAP_BACKUP_EVERY = 300          # s: nejvyse jedna zaloha za 5 minut automatickeho ukladani
+MAP_BACKUP_KEEP = 60            # kolik zaloh jedne mapy se necha
+
+
+def map_path(m):
+    """Soubor projektu mapy A-D (planner/maps/MAPA_X.json, jde do gitu)."""
+    if not re.fullmatch(r"[A-D]", str(m)):
+        raise ValueError("mapa musi byt A az D")
+    return os.path.join(MAPS, "MAPA_%s.json" % m)
+
+
+def file_rev(path):
+    """Otisk obsahu souboru (None, kdyz neexistuje): zmena = nekdo ho zmenil (git pull, jiny prohlizec)."""
+    import hashlib
+    try:
+        with open(path, "rb") as f:
+            return hashlib.sha1(f.read()).hexdigest()[:12]
+    except FileNotFoundError:
+        return None
+
+
+def map_backup(m, data=None, tag="", force=False):
+    """Zaloha mapy do planner/backups/maps (v gitu se nenosi, jen se drzi u tebe).
+    data = text, co se ma zalohovat (jinak soucasny soubor). Automaticke zalohy max 1 za 5 min."""
+    os.makedirs(MAP_BACKUPS, exist_ok=True)
+    pref = "MAPA_%s." % m
+    olds = sorted(f for f in os.listdir(MAP_BACKUPS) if f.startswith(pref))
+    if data is None:
+        path = map_path(m)
+        if not os.path.exists(path):
+            return None
+        if not force and olds and time.time() - os.path.getmtime(os.path.join(MAP_BACKUPS, olds[-1])) < MAP_BACKUP_EVERY:
+            return None
+        with open(path, encoding="utf-8") as f:
+            data = f.read()
+    name = "%s%s%s.json" % (pref, time.strftime("%Y%m%d-%H%M%S"), tag)
+    with open(os.path.join(MAP_BACKUPS, name), "w", encoding="utf-8", newline="\n") as f:
+        f.write(data)
+    for old in sorted(f for f in os.listdir(MAP_BACKUPS) if f.startswith(pref))[:-MAP_BACKUP_KEEP]:
+        os.remove(os.path.join(MAP_BACKUPS, old))
+    return name
+
+
+def map_text(project):
+    return json.dumps(project, ensure_ascii=False, indent=1) + "\n"
+
+
+def save_map(m, project, base, force=False, backup=False):
+    """Ulozi projekt mapy. base = otisk souboru, ktery klient naposled videl ("" = nic):
+    kdyz se soubor mezitim zmenil jinde, nic se neprepise (conflict), pokud neni force."""
+    path = map_path(m)
+    cur = file_rev(path)
+    if not force and cur != (base or None):
+        return {"ok": False, "conflict": True, "rev": cur}
+    text = map_text(project)
+    if cur is not None:
+        with open(path, encoding="utf-8") as f:
+            if f.read() == text:
+                return {"ok": True, "rev": cur}
+        map_backup(m, force=backup or force)
+    os.makedirs(MAPS, exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    os.replace(tmp, path)
+    return {"ok": True, "rev": file_rev(path)}
+
+
 def safe_project_path(name):
     """Cesta k projektu v planner/projects."""
     if not re.fullmatch(r"[A-Za-z0-9_\- ]{1,60}", name):
@@ -367,6 +439,15 @@ class Handler(BaseHTTPRequestHandler):
                 os.makedirs(PROJECTS, exist_ok=True)
                 names = sorted(f[:-5] for f in os.listdir(PROJECTS) if f.endswith(".json"))
                 return self.reply({"ok": True, "projects": names})
+            if url.path == "/api/map":              # projekt jedne mapy A-D
+                path = map_path(q["map"][0])
+                rev = file_rev(path)
+                if rev is None:
+                    return self.reply({"ok": True, "project": None, "rev": ""})
+                with open(path, encoding="utf-8") as f:
+                    return self.reply({"ok": True, "project": json.load(f), "rev": rev})
+            if url.path == "/api/maps":             # otisky souboru vsech map (zmena po git pull)
+                return self.reply({"ok": True, "revs": {m: file_rev(map_path(m)) or "" for m in "ABCD"}})
             if url.path == "/api/project":
                 with open(safe_project_path(q["name"][0]), encoding="utf-8") as f:
                     return self.reply({"ok": True, "project": json.load(f)})
@@ -408,6 +489,12 @@ class Handler(BaseHTTPRequestHandler):
                 # obsah souboru vybraneho v prohlizeci (z pocitace, mimo repo)
                 text = b.get("text", "")
                 return self.reply({"ok": True, "logs": list_logs(src=text), "calibs": list_calibs(src=text)})
+            if url.path == "/api/map":
+                if b.get("backup_only"):            # jen zalohovat predanou verzi, soubor nemenit
+                    name = map_backup(b["map"], data=map_text(b["project"]), tag=b.get("tag", ".local"))
+                    return self.reply({"ok": True, "backup": name})
+                return self.reply(save_map(b["map"], b["project"], b.get("base"),
+                                           force=bool(b.get("force")), backup=bool(b.get("backup"))))
             if url.path == "/api/project":
                 os.makedirs(PROJECTS, exist_ok=True)
                 with open(safe_project_path(b["name"]), "w", encoding="utf-8") as f:

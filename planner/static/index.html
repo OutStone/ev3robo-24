@@ -12,8 +12,9 @@
 <header class="top">
   <div class="brand">Spinner<span>.</span>planner</div>
   <input class="proj" id="projName" type="text" value="trasa" aria-label="Název projektu" title="Název projektu">
-  <label class="btn small" title="Mapa (rozložení dílků). Ukládá se do MAPA_X_log.py / MAPA_X_blocks.py">Mapa
+  <label class="btn small" title="Mapa (rozložení dílků). Každá mapa má svůj projekt (kalibrace, bloky, výběr) v planner/maps/MAPA_X.json">Mapa
     <select id="mapSel"><option>A</option><option>B</option><option>C</option><option>D</option></select></label>
+  <span class="hint" id="saveInd" title="Každá mapa A–D se ukládá sama do planner/maps/MAPA_X.json"></span>
   <button class="btn small" id="btnOpen">Otevřít</button>
   <button class="btn small" id="btnSave" title="Ctrl+S">Uložit projekt</button>
   <div class="budget" title="Odhad času celé trasy proti délce zápasu">
@@ -64,6 +65,7 @@
         <button id="toolTrim" aria-pressed="false" title="Tažení bodu a šipky ↑↓ mění jen vysunutí jednoho ramene, úhel rotoru zůstává (T)">Vysunutí zvlášť</button>
       </div>
       <label class="check"><input type="checkbox" id="optArm2" checked> ukázat D</label>
+      <label class="check" title="Čárkovaná ramena ve všech bodech, aby šly dobře navázat. Rameno bodu pod myší a předchozí bod při tažení se ukazují vždy."><input type="checkbox" id="optArmsAll"> ramena ve všech bodech</label>
       <label class="check"><input type="checkbox" id="optReal" checked> skutečná dráha</label>
       <label class="check"><input type="checkbox" id="optReach" checked> dosah</label>
       <button class="btn small" id="btnFit" title="F">Celé hřiště</button>

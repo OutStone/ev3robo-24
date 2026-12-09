@@ -71,6 +71,7 @@ const MODE_TAG = { D: "2D", RA: "R›A", AR: "A›R", R: "R", A: "A", curve: "k�
 let CONST = { v: { ultra: [900, 500], fast: [700, 300], quick: [500, 200], slow: [250, 50] },
               rot_m: 10400, arm_m: 1002 / 60, safety_delay: 100, game_ms: 90000 };
 let SERVER = false;
+let REPO_FILES = [];          // .py soubory v repu (kvuli hledani MAPA_X_blocks.py)
 let P = null;                 // projekt
 let sel = -1;                 // vybrany krok (-1 = nic)
 let tool = "select";
@@ -854,6 +855,19 @@ function renderMap() {
   });
   h.push(`</g>`);
 
+  // carkovana ramena pro lepsi navazovani: vsechny body (volba), bod pod mysi, a pri tazeni i predchozi bod
+  {
+    const ghost = (e, cls) => {
+      for (const arm of show2 ? [1, 2] : [1]) {
+        const q = tip(e, arm);
+        h.push(`<polyline class="p-arm ${cls}" points="${C.px},${C.py} ${q.ex},${q.ey} ${q.x},${q.y}"/>`);
+      }
+    };
+    if ($("optArmsAll").checked) compiled.states.forEach((e, i) => { if (i !== sel && i !== armHover) ghost(e, "faint"); });
+    if (armHover !== null && armHover !== sel && compiled.states[armHover]) ghost(compiled.states[armHover], "hov");
+    if (drag && drag.kind === "pt" && sel >= 0 && sel < compiled.states.length) ghost(sel > 0 ? compiled.states[sel - 1] : compiled.editStart, "prev");
+  }
+
   // vybrany bod: carkovana ramena + uchyty krivky
   if (sel >= 0 && compiled.states[sel]) {
     const e = compiled.states[sel];
@@ -1110,10 +1124,7 @@ function refresh(full = false) {
   const sig = simSignature();
   if (sig !== lastSimSig) { lastSimSig = sig; simRouteChanged(); }
   renderSim();
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    try { localStorage.setItem("spinner-planner-3", serializeProject()); } catch (e) { /* plny storage */ }
-  }, 300);
+  scheduleSave();
 }
 let lastSimSig = null;
 /** otisk trasy pro simulaci: zmena = vysledek simulace je zastaraly */
@@ -1121,7 +1132,87 @@ function simSignature() {
   return JSON.stringify([compiled.route.cmds.map((c) => [c.t, c.to, c.V]), compiled.route.blocks[0] && compiled.route.blocks[0].start,
                          P.flips, P.calib, simUI.blockOnly ? edit.b : -1]);
 }
-function serializeProject() { return JSON.stringify(P, (k, v) => (k === "steps" ? undefined : v)); }
+/** co je zrovna vybrane a otevrene: ulozi se s mapou, po obnoveni stranky je to zase tam */
+let curTab = "point";
+function uiState() {
+  return { b: edit.b, v: edit.v, sel, view: [...viewSet], tab: curTab, trim: trimMode, arm: activeArm,
+           exportKind, armsAll: $("optArmsAll").checked, vb: view ? { x: view.x, y: view.y, w: view.w, h: view.h } : null };
+}
+/** withUi: jen pro prohlizec; v souboru mapy (planner/maps, jde do gitu) vyber neni, ten je kazdeho vlastni */
+function serializeProject(withUi = false) { return JSON.stringify(withUi ? { ...P, ui: uiState() } : P, (k, v) => (k === "steps" ? undefined : v)); }
+
+// ================================================================ ukladani map (kazda mapa A-D ma svuj projekt)
+let loadingMap = false;            // behem nacitani mapy se nic neuklada
+let mapRev = "";                   // otisk souboru MAPA_X.json, ktery jsme naposled cetli / psali
+let srvTimer = null, savePromise = Promise.resolve();
+const LS = (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+function persistLocal() {
+  try {
+    localStorage.setItem("spinner-map-" + P.map, serializeProject(true));
+    localStorage.setItem("spinner-ui", JSON.stringify({ map: P.map }));
+  } catch (e) { /* plny storage */ }
+}
+function scheduleSave() {
+  if (loadingMap || !P) return;
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(persistLocal, 300);
+  clearTimeout(srvTimer);
+  srvTimer = setTimeout(() => saveMapNow(), 1500);
+}
+function setSaveInd(txt, bad) {
+  const el = $("saveInd"); if (!el) return;
+  el.textContent = txt; el.classList.toggle("err", !!bad);
+}
+/** ulozi projekt aktualni mapy do planner/maps/MAPA_X.json; stejne volani se radi za sebou */
+function saveMapNow(o = {}) {
+  savePromise = savePromise.then(() => doSaveMap(o)).catch(() => {});
+  return savePromise;
+}
+async function doSaveMap({ backup = false, force = false } = {}) {
+  if (loadingMap || !P) return;
+  clearTimeout(srvTimer); clearTimeout(saveTimer);
+  persistLocal();
+  if (!SERVER) { setSaveInd("uloženo v prohlížeči"); return; }
+  const m = P.map;
+  const r = await api("/api/map", { map: m, project: JSON.parse(serializeProject()), base: mapRev, backup, force });
+  if (r.ok) { mapRev = r.rev; try { localStorage.setItem("spinner-synced-" + m, mapRev); } catch (e) { /* nic */ } setSaveInd("uloženo " + new Date().toLocaleTimeString("cs-CZ")); return; }
+  if (r.conflict) { await mapConflict(m); return; }
+  setSaveInd("neuloženo!", true);
+  toast("Mapa " + m + " se neuložila: " + r.error, true);
+}
+/** MAPA_X.json se na disku zmenil jinde (git pull, druhy prohlizec) */
+async function mapConflict(m) {
+  const disk = confirm(`Soubor MAPA_${m}.json se na disku změnil mimo tenhle planner (třeba po git pull).\n\n`
+    + `OK = načíst verzi z disku (tvoje současná verze se uloží do záloh)\nZrušit = přepsat disk tou, co máš tady (disková verze se uloží do záloh)`);
+  if (disk) {
+    await api("/api/map", { map: m, project: JSON.parse(serializeProject()), backup_only: true, tag: ".local" });
+    await openMap(m, { fromDisk: true });
+    toast(`Mapa ${m} načtená z disku, tvoje předchozí verze je v planner/backups/maps`);
+  } else {
+    const r = await api("/api/map", { map: m, project: JSON.parse(serializeProject()), force: true, backup: true });
+    if (r.ok) { mapRev = r.rev; setSaveInd("uloženo " + new Date().toLocaleTimeString("cs-CZ")); toast(`Disk přepsán, původní verze je v planner/backups/maps`); }
+  }
+}
+/** po navratu do okna: zmenil se soubor aktualni mapy na disku (git pull)? Pak ho nacist. */
+async function checkDisk() {
+  if (!SERVER || loadingMap || !P || srvTimer) return;      // cekajici ulozeni resi konflikt pri ukladani
+  const r = await api("/api/maps");
+  if (!r.ok || r.revs[P.map] === undefined) return;
+  const rev = r.revs[P.map];
+  if (rev && rev !== mapRev && !srvTimer) {
+    await openMap(P.map, { fromDisk: true });
+    toast(`Mapa ${P.map} se změnila na disku (git pull?), načteno znovu`);
+  }
+}
+window.addEventListener("focus", checkDisk);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") checkDisk(); else if (P && !loadingMap) { persistLocal(); if (srvTimer) saveMapNow(); } });
+window.addEventListener("pagehide", () => {
+  if (!P || loadingMap) return;
+  persistLocal();
+  if (SERVER && srvTimer) {          // nestihlo se ulozit: poslat na pozadi i pri zavreni stranky
+    try { navigator.sendBeacon("/api/map", new Blob([JSON.stringify({ map: P.map, project: JSON.parse(serializeProject()), base: mapRev })], { type: "application/json" })); } catch (e) { /* nic */ }
+  }
+});
 function select(i) {
   sel = i;
   refresh(true);
@@ -1212,6 +1303,15 @@ function addPointAt(x, y) {
 
 // ================================================================ ovladani mapy
 let drag = null;
+let armHover = null;          // bod pod mysi: ukaze se jeho rameno carkovane
+svg.addEventListener("pointerover", (ev) => {
+  if (drag) return;
+  const t = ev.target.closest ? ev.target.closest('[data-kind="pt"]') : null;
+  const i = t ? +t.dataset.i : null;
+  if (i !== armHover) { armHover = i; renderMap(); }
+});
+svg.addEventListener("pointerleave", () => { if (armHover !== null) { armHover = null; renderMap(); } });
+$("optArmsAll").onchange = () => { renderMap(); scheduleSave(); };
 function svgPoint(ev) {
   const p = svg.createSVGPoint(); p.x = ev.clientX; p.y = ev.clientY;
   const q = p.matrixTransform(svg.getScreenCTM().inverse());
@@ -1301,7 +1401,9 @@ svg.addEventListener("pointerup", () => {
   if (drag.kind === "pan" && drag.click && sel >= 0) { sel = -1; refresh(true); }
   if (drag.kind === "pt" && drag.moved) liveFollow();
   if (drag.kind === "start0" && drag.moved) toast(`Start: směr ramene A ${fmt(P.calib.th0)}°, čep při rameni 0 ${fmt(P.calib.R0, 2)} cm (Kalibrace). Ctrl+Z vrátí`);
+  const wasPt = drag.kind === "pt";
   drag = null; svg.classList.remove("panning");
+  if (wasPt) renderMap();                     // zmizi ramena predchoziho bodu
 });
 svg.addEventListener("pointerleave", () => { hover = null; renderReadout(); });
 svg.addEventListener("contextmenu", (e) => e.preventDefault());
@@ -2064,6 +2166,8 @@ if (SIM) {
 
 // ================================================================ zalozky
 function showTab(name) {
+  curTab = name;
+  scheduleSave();
   document.querySelectorAll(".tabs button").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === name));
   document.querySelectorAll(".pane").forEach((p) => p.classList.toggle("on", p.id === "pane-" + name));
 }
@@ -2241,7 +2345,76 @@ function applyMap() {
   const opts = [...$("ioFile").options].map((o) => o.value);
   if (opts.includes(mapFile("flat"))) { $("ioFile").value = mapFile("flat"); loadLogList(); }
 }
-$("mapSel").onchange = () => { P.map = $("mapSel").value; applyMap(); toast(`Mapa ${P.map}: ukládá se do ${mapFile(exportKind)}`); };
+/** stejny obsah projektu bez toho, co je vybrane (porovnani lokalni a diskove verze) */
+const projCore = (o) => { const c = { ...o }; delete c.ui; return JSON.stringify(c, (k, v) => (k === "id" ? undefined : v)); };
+/**
+ * Otevre mapu: 1. projekt z planner/maps/MAPA_X.json, 2. verze z prohlizece (a stary jediny projekt),
+ * 3. soubory MAPA_X_blocks.py / MAPA_X_log.py v repu, 4. prazdna mapa s kalibraci z predchozi.
+ * opts: carry {calib, start, anchors} pro novou mapu, legacy = stary jediny projekt z prohlizece.
+ */
+async function openMap(map, opts = {}) {
+  loadingMap = true;
+  let fromFiles = false, o = null, notes = [];
+  try {
+    let local = null;
+    try { local = JSON.parse(LS("spinner-map-" + map)); } catch (e) { /* nic */ }
+    if (!local && opts.legacy && (opts.legacy.map || "A") === map) local = opts.legacy;
+    let disk = null; mapRev = "";
+    if (SERVER) { const r = await api("/api/map?map=" + map); if (r.ok && r.project) { disk = r.project; mapRev = r.rev; } }
+    if (disk) {
+      o = disk;
+      if (local && local.ui) o.ui = local.ui;             // vyber a otevrene veci jsou jen z tohoto prohlizece
+      // v prohlizeci je jina verze, kterou disk jeste nevidel: nesmi se ztratit, jde do zaloh
+      if (local && !opts.fromDisk && LS("spinner-synced-" + map) !== mapRev && projCore(local) !== projCore(disk)) {
+        await api("/api/map", { map, project: local, backup_only: true, tag: ".prohlizec" });
+        notes.push("Verze mapy " + map + " z prohlížeče se lišila od souboru, je v planner/backups/maps");
+      }
+    } else if (local) { o = local; fromFiles = true; }
+    if (o) { o = JSON.parse(JSON.stringify(o)); o.map = map; loadProject(o); }
+    else {
+      const fresh = defaultProject(); fresh.map = map;
+      if (opts.carry) {      // hardware je stejny: kalibrace a start jako vychozi, dal je mapa samostatna
+        fresh.calib = JSON.parse(JSON.stringify(opts.carry.calib)); fresh.start = { ...opts.carry.start };
+        fresh.anchors = JSON.parse(JSON.stringify(opts.carry.anchors || []));
+      }
+      loadProject(fresh);
+      fromFiles = true;
+      if (SERVER && await importMapFiles(map)) notes.push("Načteno z MAPA_" + map + "_blocks.py / _log.py");
+    }
+    P.map = map;
+    undoStack = []; redoStack = [];
+  } finally { loadingMap = false; }
+  applyMap();
+  $("mapSel").value = map;
+  try { localStorage.setItem("spinner-ui", JSON.stringify({ map })); } catch (e) { /* nic */ }
+  if (fromFiles) await saveMapNow(); else if (SERVER) { try { localStorage.setItem("spinner-synced-" + map, mapRev); } catch (e) { /* nic */ } persistLocal(); }
+  setSaveInd(SERVER ? "mapa " + map : "mapa " + map + " (bez serveru)");
+  if (notes.length) toast(notes.join(". "));
+}
+/** prazdna mapa, ale v repu uz jsou jeji soubory (trasy od kamarada): nacist je */
+async function importMapFiles(map) {
+  for (const [file, blocks] of [[`MAPA_${map}_blocks.py`, true], [`MAPA_${map}_log.py`, false]]) {
+    if (!REPO_FILES.includes(file)) continue;
+    const r = await api("/api/logs?file=" + file);
+    if (!r.ok || !r.logs) continue;
+    const names = Object.keys(r.logs);
+    const name = blocks ? names.find((n) => isBlocksLog(r.logs[n])) : names.find((n) => !isBlocksLog(r.logs[n]) && r.logs[n].length);
+    if (!name) continue;
+    if (blocks) importBlocks(r.logs[name], (r.calibs || {})[name]);
+    else { const mode = importMode; importMode = "replace"; doImport(r.logs[name], "replace", (r.calibs || {})[name]); importMode = mode; }
+    return true;
+  }
+  return false;
+}
+$("mapSel").onchange = async () => {
+  const to = $("mapSel").value;
+  if (!P || to === P.map) return;
+  const from = P.map;
+  await saveMapNow({ backup: true });                 // rozdelana mapa se ulozi (a zalohuje), pak se prepne
+  if (P.map !== from) { $("mapSel").value = P.map; return; }
+  await openMap(to, { carry: { calib: P.calib, start: P.start, anchors: P.anchors } });
+  toast(`Mapa ${to}: vlastní trasa, kalibrace i výběr (planner/maps/MAPA_${to}.json)`);
+};
 
 let logCache = {}, calibCache = {};
 async function loadLogList() {
@@ -2351,12 +2524,24 @@ function loadProject(o) {
     P.blocks = [newBlock({ name: "Blok 1", variants: { std: mkSteps(o.steps), one: [] } })];   // stary projekt bez bloku
   }
   delete P.steps;
-  edit.b = 0; edit.v = "std";
+  const ui = P.ui || {}; delete P.ui;      // co bylo vybrane / otevrene, kdyz se projekt ukladal
+  edit.b = Number.isInteger(ui.b) ? ui.b : 0; edit.v = ui.v === "one" ? "one" : "std";
   bindSteps();
   exportFormat = (P.export && P.export.format) || "dict";
+  exportKind = ui.exportKind === "blocks" ? "blocks" : "flat";
   $("projName").value = P.name;
-  $("exVar").value = P.export.var || "Move_log";
-  undoStack = []; redoStack = []; sel = -1;
+  $("exVar").value = exportKind === "blocks" ? "BLOCKS" : (P.export.var || "Move_log");
+  undoStack = []; redoStack = [];
+  sel = Number.isInteger(ui.sel) && ui.sel < P.steps.length ? ui.sel : -1;
+  viewSet = new Set((ui.view || []).filter((i) => Number.isInteger(i) && i >= 0 && i < P.blocks.length));
+  $("optArmsAll").checked = !!ui.armsAll;
+  activeArm = ui.arm === 2 ? 2 : 1;
+  $("armA").setAttribute("aria-pressed", activeArm === 1); $("armD").setAttribute("aria-pressed", activeArm === 2);
+  if (activeArm === 2) $("optArm2").checked = true;
+  trimMode = !!ui.trim; $("toolTrim").setAttribute("aria-pressed", trimMode);
+  view = ui.vb && [ui.vb.x, ui.vb.y, ui.vb.w, ui.vb.h].every(Number.isFinite) && ui.vb.w > 0 ? { ...ui.vb } : null;
+  setTool("select");
+  showTab(["point", "block", "calib", "io", "sim", "live"].includes(ui.tab) ? ui.tab : "point");
   refresh(true); renderCalib(true);
   applyMap();
 }
@@ -2572,16 +2757,27 @@ async function init() {
   SERVER = !!cfg.ok;
   if (cfg.ok) {
     CONST = cfg.constants;
+    REPO_FILES = cfg.logfiles || [];
     $("ioFile").innerHTML = (cfg.logfiles.length ? cfg.logfiles : ["Main_Log.py"]).map((f) => `<option>${f}</option>`).join("");
     if (cfg.logfiles.includes("Main_Log.py")) $("ioFile").value = "Main_Log.py";
   }
   fillSpeedSelect($("lSpeed"), CONST.v.quick ? "quick" : speedNames()[0]);
-  let saved = null;
+  let saved = null, ui = null;                 // saved = stary jediny projekt z prohlizece (pred mapami)
   try { saved = JSON.parse(localStorage.getItem("spinner-planner-3")); } catch (e) { /* nic */ }
+  try { ui = JSON.parse(localStorage.getItem("spinner-ui")); } catch (e) { /* nic */ }
   bgImage = localStorage.getItem("spinner-bg");
   bgOpacity = +(localStorage.getItem("spinner-bg-op") || 0.6); $("bgOpacity").value = bgOpacity;
   $("lHost").value = localStorage.getItem("spinner-host") || "";
-  loadProject(saved || defaultProject());
+  P = defaultProject();
+  const map = (ui && /^[A-D]$/.test(ui.map) && ui.map) || (saved && /^[A-D]$/.test(saved.map) && saved.map) || "A";
+  await openMap(map, { legacy: saved });
+  if (saved) {                                   // stary jediny projekt: kdyz se nepouzil, schovat k jeho mape
+    try {
+      const k = "spinner-map-" + (/^[A-D]$/.test(saved.map) ? saved.map : "A");
+      if (!localStorage.getItem(k)) localStorage.setItem(k, JSON.stringify(saved));
+      localStorage.removeItem("spinner-planner-3");
+    } catch (e) { /* nic */ }
+  }
   setRobotUI();
   if (SERVER) await loadLogList();
   else toast("Server neběží: export, import a robot nepůjdou. Spusť python planner/server.py", true);

@@ -230,7 +230,10 @@ input:disabled { background: var(--panel-2); color: var(--muted); }
 .p-pt.warn { stroke: var(--warn); }
 .p-start { fill: var(--ink); }
 .p-num { font-size: 2.6px; fill: var(--ink); font-family: var(--font); pointer-events: none; font-weight: 600; }
-.p-arm { fill: none; stroke: var(--ink); stroke-width: .35; stroke-dasharray: .8 .8; opacity: .55; }
+.p-arm { fill: none; stroke: var(--ink); stroke-width: .35; stroke-dasharray: .8 .8; opacity: .55; pointer-events: none; }
+.p-arm.faint { opacity: .22; stroke-width: .25; }
+.p-arm.hov { opacity: .85; stroke-width: .45; }
+.p-arm.prev { opacity: .4; stroke-dasharray: .4 1.1; }
 .r-arm { fill: none; stroke: var(--robot); stroke-width: 1.1; stroke-linecap: round; stroke-linejoin: round; }
 .r-arm.r2 { opacity: .6; }
 .r-tip { fill: var(--robot); }

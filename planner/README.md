@@ -54,6 +54,15 @@ Když se notebook na 1,5 s odmlčí, robot sám zastaví. Klávesa Esc nebo tla�
 - **Ramena A ⇄ D**: tlačítka „… ramena A ⇄ D“ zkopírují variantu s prohozenými rameny (A pojede to, co jelo D, rotor stejný), nebo prohodí ramena přímo v té variantě. Body připnuté k mapě se přepnou na druhé rameno, křivky se rozsekají na krátké kroky.
 - **Jednobarevný dílek** (Blok → Varianty): u dvojice vyber, který dílek je jednobarevný. Jeho otočení nevadí, takže jede vždy kratší varianta (podle času), třeba rovnou „oba otočené“ místo jednoho. Planner to předpočítá do exportu (`'mono'`, `'use'` v `BLOCKS`), kostka jen přepíše variantu.
 
+## Samostatné mapy A–D a ukládání
+
+- Přepínač **Mapa** nahoře přepne na celý samostatný projekt: trasa, bloky, kalibrace, start i výběr. Nová prázdná mapa převezme kalibraci z předchozí, a kdyby v repu už byl `MAPA_X_blocks.py` nebo `MAPA_X_log.py`, načtou se.
+- Každá mapa se **ukládá sama** (po 1,5 s) do `planner/maps/MAPA_X.json`. Ten soubor jde do gitu, takže se mapy posílají commitem. Každý edituje jen svou mapu, tak nevznikají konflikty. Export do `MAPA_X_blocks.py` pro kostku je pořád zvlášť tlačítkem.
+- **Zálohy**: před přepsáním se stará verze zkopíruje do `planner/backups/maps/` (nejvýš jedna za 5 minut, při přepnutí mapy vždy, drží se posledních 60 na mapu). Do gitu se nenosí, jsou jen u tebe.
+- **Po obnovení stránky** zůstane stejná mapa, vybraný bod, blok a varianta, zobrazené bloky, záložka a přiblížení. Tohle je jen v prohlížeči (každý má svůj výběr), v souboru mapy není.
+- **Git pull**: když se `MAPA_X.json` změní na disku (třeba po pullu), planner ho po návratu do okna načte znovu. Kdyby ses mezitím editoval, zeptá se, kterou verzi nechat, a druhou uloží do záloh.
+- **Čárkovaná ramena**: rameno bodu pod myší se ukáže čárkovaně, při tažení bodu i předchozí bod. Volba **ramena ve všech bodech** (nad mapou) je ukáže všude. Hodí se k navazování.
+
 ## Fyzika dílků (v2)
 
 - Záložka **Simulace** projede celou trasu (varianty z náhledu) a spočítá, kam se dílky posunou: tření o podložku, mustr uprostřed, packy L na čepu s pružinou a pevným hrotem. Výpočet běží na pozadí, celá jízda trvá asi 1 s.
