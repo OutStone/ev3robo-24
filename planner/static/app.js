@@ -63,7 +63,7 @@ const PIECE_COL = { B: "#2f6fd6", R: "#e03b3b", G: "#2fa84f", Y: "#f2c40f" };
 /** bod mapy (cm, y dolu) -> mm simulace */
 const toSim = (q) => ({ x: (q.x - FIELD.w / 2) * 10, y: (FIELD.h / 2 - q.y) * 10 });
 const simUI = { layout: "A", slots: true, show: true, result: null, frame: 0, playing: false, running: false,
-                auto: true, speed: 1, pending: null, lastKeys: null, noise: false, seed: 1, stale: false, jobId: 0 };
+                auto: true, blockOnly: false, speed: 1, pending: null, lastKeys: null, noise: false, seed: 1, stale: false, jobId: 0 };
 
 const MODE_TAG = { D: "2D", RA: "R›A", AR: "A›R", R: "R", A: "A", curve: "křivka", raw: "?" };
 
@@ -934,7 +934,7 @@ const blockShown = (bi) => !viewSet.size || viewSet.has(bi);
  */
 function shiftPick(ev) {
   const li = ev.target.closest(".block, .step, .step-head");
-  if (!li || li.dataset.zero || ev.target.closest(".vchip, button")) return;
+  if (!li || li.dataset.zero || ev.target.closest(".vchip, button, .bshow")) return;
   ev.preventDefault();                   // zadne oznacovani textu
   toggleView(+li.dataset.b);
 }
@@ -942,7 +942,7 @@ function toggleView(b) {
   if (viewSet.has(b)) viewSet.delete(b); else viewSet.add(b);
   if (viewSet.size && !viewSet.has(edit.b)) { selectBlock(viewSet.has(b) ? b : [...viewSet][0], "std"); }
   else refresh();
-  toast(viewSet.size ? "V mapě jen bloky " + [...viewSet].sort((x, y) => x - y).map((x) => x + 1).join(", ") + " (klik bez Shiftu = vše)" : "V mapě všechny bloky");
+  toast(viewSet.size ? "V mapě jen bloky " + [...viewSet].sort((x, y) => x - y).map((x) => x + 1).join(", ") + " (zaškrtávátka u bloků, nebo Ukázat vše)" : "V mapě všechny bloky");
 }
 function renderBlocks() {
   const h = [];
@@ -955,10 +955,11 @@ function renderBlocks() {
       : `<span class="pv">společný blok, bez variant</span>`;
     const shown = viewSet.size && blockShown(bi) ? " shown" : viewSet.size ? " hidden-map" : "";
     h.push(`<li class="block${on ? " sel" : ""}${shown}" data-b="${bi}" style="--bc:${blockColor(bi)}" title="Shift+klik: ukázat v mapě jen vybrané bloky">
+      <input type="checkbox" class="bshow" data-b="${bi}" ${blockShown(bi) ? "checked" : ""} title="Ukázat tento blok v mapě${on ? " (upravovaný blok je v mapě vidět vždy)" : ""}" aria-label="Ukázat ${esc(B.name)} v mapě">
       <span class="n">${bi + 1}</span><span class="bn">${esc(B.name)}</span><span class="t">${fmt(rb.T)} s</span>
       <div class="vars">${chips}</div>${warn}</li>`);
   });
-  if (viewSet.size) h.push(`<li class="hint view-all">V mapě jen vybrané bloky. <button class="btn small" id="btnViewAll">Ukázat vše</button></li>`);
+  if (viewSet.size) h.push(`<li class="hint view-all">V mapě jen zaškrtnuté bloky. <button class="btn small" id="btnViewAll">Ukázat vše</button></li>`);
   $("blocks").innerHTML = h.join("");
   const B = P.blocks[edit.b];
   $("stepsTitle").textContent = "Celá trasa, upravuješ " + B.name + (B.pair ? (edit.v === "one" ? ", otočený A" : ", standard") : "");
@@ -1091,7 +1092,7 @@ let lastSimSig = null;
 /** otisk trasy pro simulaci: zmena = vysledek simulace je zastaraly */
 function simSignature() {
   return JSON.stringify([compiled.route.cmds.map((c) => [c.t, c.to, c.V]), compiled.route.blocks[0] && compiled.route.blocks[0].start,
-                         P.flips, P.calib]);
+                         P.flips, P.calib, simUI.blockOnly ? edit.b : -1]);
 }
 function serializeProject() { return JSON.stringify(P, (k, v) => (k === "steps" ? undefined : v)); }
 function select(i) {
@@ -1531,20 +1532,30 @@ function selectBlock(b, v) {
   sel = -1;
   refresh(true);
 }
+/** zaskrtavatko u bloku: ukazat / schovat blok v mape (vyber zustava, i kdyz se klika mezi bloky) */
+function toggleShow(bi, on) {
+  const shown = P.blocks.map((_, i) => (i === bi ? on : blockShown(i)));
+  if (!shown.some(Boolean)) { toast("Aspoň jeden blok musí zůstat v mapě", true); renderBlocks(); return; }
+  viewSet = shown.every(Boolean) ? new Set() : new Set(shown.flatMap((x, i) => (x ? [i] : [])));
+  refresh();
+}
+$("blocks").addEventListener("change", (ev) => {
+  const cb = ev.target.closest(".bshow");
+  if (cb) toggleShow(+cb.dataset.b, cb.checked);
+});
 function blocksPick(ev) {
+  if (ev.target.closest(".bshow")) return;           // zaskrtavatko nevybira blok
   if (ev.target.id === "btnViewAll") { viewSet.clear(); refresh(); return; }
   const chip = ev.target.closest(".vchip");
   if (chip) { selectBlock(+chip.dataset.b, chip.dataset.v); return; }
   const li = ev.target.closest(".block");
   if (!li) return;
-  const hadView = viewSet.size > 0;
-  viewSet.clear();
   if (+li.dataset.b !== edit.b) selectBlock(+li.dataset.b, "std");
-  else if (hadView) refresh();
   showTab("block");
 }
 $("blocks").addEventListener("pointerdown", (ev) => {
   if (ev.button !== 0) return;
+  if (ev.target.closest(".bshow")) return;
   if (ev.shiftKey) { shiftPick(ev); return; }
   blocksPick(ev);
 });
@@ -1586,6 +1597,37 @@ function splitBlockAt() {
   selectBlock(edit.b + 1, "std");
 }
 $("btnSplitBlock").onclick = splitBlockAt;
+/**
+ * Spoji blok i a i+1 do jednoho (opak splitBlockAt). Kroky maji cile v motorovych stupnich, takze se
+ * jen pripojí. Navazovaci bod (konec bloku) prevezme druhy blok, protoze jeho kroky jsou ted poslední.
+ * Varianty: "otočený A" se skládá z otočených variant, a kde některý blok otočenou variantu nemá,
+ * použije se jeho standard (stejně jako při jízdě).
+ */
+function mergeBlocks(i) {
+  if (i < 0 || i + 1 >= P.blocks.length) { toast("Není s čím spojit", true); return; }
+  const A = P.blocks[i], B = P.blocks[i + 1];
+  if (A.pair && B.pair && (A.pair[0] !== B.pair[0] || A.pair[1] !== B.pair[1])) {
+    toast("Bloky mají každý jinou dvojici dílků, nejdou spojit. Nejdřív jim nastav stejnou dvojici (nebo jednomu žádnou).", true); return;
+  }
+  const pair = A.pair || B.pair;
+  const one = (X) => ((X.variants.one || []).length ? X.variants.one : X.variants.std);
+  const hasOne = (X) => !!X.pair && (X.variants.one || []).length > 0;
+  const std = [...A.variants.std, ...B.variants.std];
+  // varianta se skládá i ze standardu, tak ho zkopírovat, ať dvě varianty nesdílí stejné kroky
+  const copy = (arr) => arr.map((st) => { const c = JSON.parse(JSON.stringify(st)); delete c.id; return newStep(c); });
+  const oneV = pair && (hasOne(A) || hasOne(B)) ? [...copy(one(A)), ...copy(one(B))] : [];
+  const lostLeg = !!A.junction;                      // dojezd prvniho bloku na jeho navazovaci bod zanikne
+  pushHistory();
+  viewSet.clear();
+  const M = newBlock({ name: A.name, pair, junction: B.junction, jPin: B.jPin, jmode: B.jmode, jv: B.jv,
+                       preview: pair ? A.preview : "std", startOne: A.startOne, variants: { std, one: oneV } });
+  P.blocks.splice(i, 2, M);
+  selectBlock(i, "std");
+  toast(`Spojeno: ${A.name} + ${B.name} = ${std.length} kroků`
+        + (lostLeg ? ". Navazovací bod prvního bloku zanikl (včetně dojezdu na něj)" : ""));
+}
+$("btnMergeNext").onclick = () => mergeBlocks(edit.b);
+$("btnMergePrev").onclick = () => mergeBlocks(edit.b - 1);
 $("btnBlockUp").onclick = () => moveBlock(-1);
 $("btnBlockDown").onclick = () => moveBlock(1);
 function moveBlock(d) {
@@ -1728,6 +1770,7 @@ function renderBlockTab() {
                                     : "Teď startují všechny varianty stejně jako standard (vše na 0).";
     $("btnStartRobot").disabled = !robot.connected;
   }
+  $("btnMergePrev").disabled = edit.b === 0; $("btnMergeNext").disabled = edit.b === P.blocks.length - 1;
   $("btnBlockUp").disabled = edit.b === 0; $("btnBlockDown").disabled = edit.b === P.blocks.length - 1;
 }
 
@@ -1748,15 +1791,17 @@ function simShown() {
  * Kazdy prikaz se rozseka po 50 ms podle rozjezdu a brzdeni kazdeho motoru zvlast (jako na robotu:
  * motory jedou kazdy svou rychlosti), mezi body linearne. Vule rotoru je zapoctena v uhlu.
  */
-function buildTraj(starts) {          // starts (volitelne pole): sem se zapise cas zacatku kazdeho prikazu [s]
+function buildTraj(starts, bi) {      // starts (volitelne pole): sem se zapise cas zacatku kazdeho prikazu [s]
+  // bi = index bloku: simuluje se jen jeho prikazy, od jeho startu (dilky ve vychozim rozlozeni)
   const C = P.calib, route = compiled.route;
-  let cur = { ...route.blocks[0].start };
+  const cmds = bi == null ? route.cmds : simCmds(bi);
+  let cur = { ...route.blocks[bi == null ? 0 : bi].start };
   let elapsed = 0;
   // vysuv ramen do fyziky = skutecna poloha ramene (motor + vule ramene)
   const pt = (st, dur) => { elapsed += dur; return [90 - heading(hub(st)), radius(armEff(st, 1)) * 10, radius(armEff(st, 2)) * 10, dur]; };
   const traj = [pt(cur, 0)];
   const sg = (x) => (x < 0 ? -1 : 1);
-  for (const c of route.cmds) {
+  for (const c of cmds) {
     if (starts) starts.push(elapsed);
     if (c.raw) { traj.push(pt(cur, C.over / 1000)); continue; }
     const to = c.t === "R" ? { ...cur, r: c.to.r } : c.t === "A" ? { ...cur, a1: c.to.a1, a2: c.to.a2 } : c.to;
@@ -1781,6 +1826,9 @@ function buildTraj(starts) {          // starts (volitelne pole): sem se zapise 
   }
   return traj;
 }
+/** prikazy bloku bi (vcetne dojezdu na navazovaci bod), nebo cele trasy */
+const simCmds = (bi) => (bi == null ? compiled.route.cmds : compiled.route.cmds.filter((c) => c.block === bi));
+const simScopeBlock = () => (simUI.blockOnly ? edit.b : null);       // null = cela trasa
 let simWorker = null;
 function runSim() {
   if (!SIM) { toast("Simulace se nenačetla (chybí planner/static/sim)", true); return; }
@@ -1793,6 +1841,7 @@ function runSim() {
       simUI.running = false;
       if (!r.ok) { toast("Simulace spadla: " + r.error, true); renderSim(); return; }
       simUI.result = r; simUI.stale = false;
+      simUI.resultScope = simUI.pending ? simUI.pending.scope : null;
       // novy / zmeneny pohyb: skocit v prehravaci na jeho zacatek a prehrat ho; jinak ukazat konecny stav
       const job = simUI.pending, last = r.frames.length - 1;
       let jump = -1;
@@ -1808,17 +1857,23 @@ function runSim() {
   }
   simUI.jobId++;
   simUI.running = true;
-  const starts = [], traj = buildTraj(starts);
+  const scope = simScopeBlock();
+  if (scope !== null && !simCmds(scope).length) {
+    simUI.running = false; toast("Vybraný blok nemá žádné příkazy, není co simulovat", true); renderSim(); return;
+  }
+  const starts = [], traj = buildTraj(starts, scope);
   // ktery prikaz je prvni jiny nez pri minule simulaci (-1 = prvni simulace nebo zadny rozdil v prikazech)
-  const keys = compiled.route.cmds.map((c) => JSON.stringify([c.t, c.to, c.V, c.entry]));
+  const keys = simCmds(scope).map((c) => JSON.stringify([c.t, c.to, c.V, c.entry]));
   let changed = -1;
-  if (simUI.lastKeys) {
+  if (simUI.lastKeys && simUI.lastScope === scope) {
     const old = simUI.lastKeys, n = Math.min(old.length, keys.length);
     let i = 0;
     while (i < n && old[i] === keys[i]) i++;
     if (i < keys.length) changed = i;                 // pridany / upraveny / vlozeny pohyb
   }
-  simUI.pending = { keys, starts, changed };
+  simUI.pending = { keys, starts, changed, scope };
+  simUI.lastScope = scope;
+  simUI.resultScope = null;
   simWorker.postMessage({ id: simUI.jobId, pieces: simStartPieces(), traj, layout: simUI.layout, fps: 20,
                           params: simUI.noise ? { seed: simUI.seed } : {} });
   renderSim();
@@ -1827,12 +1882,14 @@ function renderSim() {
   if (!SIM) { $("simNote").hidden = false; return; }
   $("simLayout").value = simUI.layout;
   $("simRun").disabled = simUI.running;
-  $("simRun").textContent = simUI.running ? "Počítám…" : "Simulovat trasu";
+  $("simRun").textContent = simUI.running ? "Počítám…" : simUI.blockOnly ? "Simulovat blok" : "Simulovat trasu";
+  $("simBlockOnly").checked = simUI.blockOnly;
   const r = simUI.result, out = $("simOut");
   if (!r) out.innerHTML = `<span class="hint">Zatím nesimulováno. Simuluje se celá trasa ve variantách z náhledu a dílky otočené podle 16 čísel v záložce Blok.</span>`;
   else {
     const g = r.groups.filter((x) => x.n > 1).map((x) => x.n + (x.closed ? " uzavřená" : "")).join(", ") || "žádné spoje";
-    let html = `<div class="score"><b>${r.total}</b> bodů</div><div class="hint">skupiny: ${esc(g)}<br>jízda ${fmt(r.frames[r.frames.length - 1].t)} s, výpočet ${fmt(r.ms / 1000)} s</div>`;
+    let html = (simUI.resultScope != null && P.blocks[simUI.resultScope]
+      ? `<div class="hint">Jen blok ${simUI.resultScope + 1} (${esc(P.blocks[simUI.resultScope].name)}), dílky začínají ve výchozím rozložení.</div>` : "") + `<div class="score"><b>${r.total}</b> bodů</div><div class="hint">skupiny: ${esc(g)}<br>jízda ${fmt(r.frames[r.frames.length - 1].t)} s, výpočet ${fmt(r.ms / 1000)} s</div>`;
     if (r.slotErr) html += `<div class="slots">${r.slotErr.map((e, i) => `<span class="${e <= 5 ? "ok" : e <= 15 ? "mid" : "bad"}" title="cílové místo ${i + 1}">${Math.round(e)}</span>`).join("")}</div><div class="hint">odchylka od cílových míst v mm (plán ${simUI.layout}, do 5 mm se spoj počítá)</div>`;
     if (simUI.stale) html += `<div class="note warn">Trasa se od simulace změnila.</div>`;
     out.innerHTML = html;
@@ -1878,6 +1935,11 @@ if (SIM) {
   $("simLayout").onchange = () => { simUI.layout = $("simLayout").value; simUI.result = null; renderSim(); renderMap(); };
   $("simSlots").onchange = () => { simUI.slots = $("simSlots").checked; renderMap(); };
   $("simShow").onchange = () => { simUI.show = $("simShow").checked; renderSim(); renderMap(); };
+  $("simBlockOnly").onchange = () => {
+    simUI.blockOnly = $("simBlockOnly").checked; simUI.result = null; simUI.lastKeys = null;
+    if (simUI.auto) runSim(); else renderSim();
+    renderMap();
+  };
   $("simAuto").onchange = () => { simUI.auto = $("simAuto").checked; if (simUI.auto) runSim(); };
   $("simNoise").onchange = () => { simUI.noise = $("simNoise").checked; };
   $("simSeed").onchange = () => { simUI.seed = Math.max(1, +$("simSeed").value || 1); };

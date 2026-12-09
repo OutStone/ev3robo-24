@@ -196,6 +196,15 @@
         </div>
       </div>
 
+      <div class="group">
+        <h3>Spojit bloky</h3>
+        <div class="hint">Spojí dva po sobě jdoucí bloky do jednoho: kroky druhého se přidají za kroky prvního. Navazovací bod a rychlost dojezdu převezme druhý blok (první blok o svůj navazovací bod přijde). Zpět: Ctrl+Z.</div>
+        <div class="row">
+          <button class="btn small" id="btnMergePrev">Spojit s předchozím</button>
+          <button class="btn small" id="btnMergeNext">Spojit s dalším</button>
+        </div>
+      </div>
+
       <div class="group" id="bVarGroup">
         <h3>Varianty</h3>
         <div class="note">Kreslíš dvě: <b>standard</b> a <b>otočený A</b> (otočený dílek u ramene A). <b>Otočený D</b> si planner udělá prohozením ramen a <b>oba otočené</b> tak, že rameno D zopakuje pohyb ramene A. Variantu přepneš v seznamu bloků.</div>
@@ -268,6 +277,7 @@
           <button class="btn primary" id="simRun">Simulovat trasu</button>
           <label class="check"><input type="checkbox" id="simAuto" checked> po každé změně</label>
         </div>
+        <label class="check" title="Nesimuluje se nic před blokem: dílky začnou ve výchozím rozložení a robot na startu bloku. Simuluje se blok, který právě upravuješ."><input type="checkbox" id="simBlockOnly"> simulovat jen upravovaný blok (ne celou trasu)</label>
         <label class="check"><input type="checkbox" id="simShow" checked> ukázat výsledek v mapě</label>
         <div class="row">
           <label class="check"><input type="checkbox" id="simNoise"> náhodné chyby (tření, úhel, rameno), seed</label>
