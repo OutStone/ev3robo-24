@@ -1130,7 +1130,7 @@ let lastSimSig = null;
 /** otisk trasy pro simulaci: zmena = vysledek simulace je zastaraly */
 function simSignature() {
   return JSON.stringify([compiled.route.cmds.map((c) => [c.t, c.to, c.V]), compiled.route.blocks[0] && compiled.route.blocks[0].start,
-                         P.flips, P.calib, simUI.blockOnly ? edit.b : -1]);
+                         P.flips, P.calib, simUI.blockOnly ? edit.b : -1, edit.b, edit.v]);
 }
 /** co je zrovna vybrane a otevrene: ulozi se s mapou, po obnoveni stranky je to zase tam */
 let curTab = "point";
@@ -1987,7 +1987,9 @@ function renderBlockTab() {
 /** otocene dilky podle nahledu (16 cisel v poradi graphics.py) -> pole podle poradi simulace */
 function simFlips() {
   const d = P.flips || "0".repeat(16);
-  return SIM_NAMES.map((n) => d[ORDER.indexOf(n)] === "1");
+  // dvojice upravovaneho bloku: dilky podle varianty, kterou prave upravujes (standard = nic, otoceny A = dilek A otoceny)
+  const pr = (P.blocks[edit.b] || {}).pair;
+  return SIM_NAMES.map((n) => (pr && (n === pr[0] || n === pr[1]) ? n === pr[0] && edit.v === "one" : d[ORDER.indexOf(n)] === "1"));
 }
 function simStartPieces() { return SIM.startPieces(simUI.layout, simFlips()); }
 /** snimek simulace, ktery se ma kreslit (nebo null) */
@@ -2003,8 +2005,8 @@ function simShown() {
 function buildTraj(starts, bi) {      // starts (volitelne pole): sem se zapise cas zacatku kazdeho prikazu [s]
   // bi = index bloku: simuluje se jen jeho prikazy, od jeho startu (dilky ve vychozim rozlozeni)
   const C = P.calib, route = compiled.route;
-  const cmds = bi == null ? route.cmds : simCmds(bi);
-  let cur = { ...route.blocks[bi == null ? 0 : bi].start };
+  const cmds = simCmds(bi);
+  let cur = { ...simStartOf(bi) };
   let elapsed = 0;
   // vysuv ramen do fyziky = skutecna poloha ramene (motor + vule ramene)
   const pt = (st, dur) => { elapsed += dur; return [90 - heading(hub(st)), radius(armEff(st, 1)) * 10, radius(armEff(st, 2)) * 10, dur]; };
@@ -2036,7 +2038,13 @@ function buildTraj(starts, bi) {      // starts (volitelne pole): sem se zapise 
   return traj;
 }
 /** prikazy bloku bi (vcetne dojezdu na navazovaci bod), nebo cele trasy */
-const simCmds = (bi) => (bi == null ? compiled.route.cmds : compiled.route.cmds.filter((c) => c.block === bi));
+const simCmds = (bi) => {
+  // upravovany blok jede ve variante, kterou prave upravujes (standard / otoceny A), ostatni podle nahledu
+  const ed = compiled.editRes.cmds.map((c) => ({ ...c, block: edit.b }));
+  if (bi != null) return bi === edit.b ? ed : compiled.route.cmds.filter((c) => c.block === bi);
+  return compiled.route.blocks.flatMap((rb, i) => (i === edit.b ? ed : compiled.route.cmds.filter((c) => c.block === i)));
+};
+const simStartOf = (bi) => { const i = bi == null ? 0 : bi; return i === edit.b ? compiled.editRes.start : compiled.route.blocks[i].start; };
 const simScopeBlock = () => (simUI.blockOnly ? edit.b : null);       // null = cela trasa
 let simWorker = null;
 function runSim() {
@@ -2094,7 +2102,7 @@ function renderSim() {
   $("simRun").textContent = simUI.running ? "Počítám…" : simUI.blockOnly ? "Simulovat blok" : "Simulovat trasu";
   $("simBlockOnly").checked = simUI.blockOnly;
   const r = simUI.result, out = $("simOut");
-  if (!r) out.innerHTML = `<span class="hint">Zatím nesimulováno. Simuluje se celá trasa ve variantách z náhledu a dílky otočené podle 16 čísel v záložce Blok.</span>`;
+  if (!r) out.innerHTML = `<span class="hint">Zatím nesimulováno. Simuluje se celá trasa, upravovaný blok v té variantě, kterou právě upravuješ (standard nebo otočený A), ostatní podle náhledu.</span>`;
   else {
     const g = r.groups.filter((x) => x.n > 1).map((x) => x.n + (x.closed ? " uzavřená" : "")).join(", ") || "žádné spoje";
     let html = (simUI.resultScope != null && P.blocks[simUI.resultScope]
