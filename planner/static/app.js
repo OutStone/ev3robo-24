@@ -243,32 +243,37 @@ function resolvePin(p, prev) {
   return { r: m.r, a1, a2, out: act !== m.a };
 }
 /**
- * Navazovaci body pripnute k mape (B.jPin): prepocitaji se jednou pro vsechny varianty, po trase
- * ze samych standardnich variant, aby na ne vsechny varianty dojely na stejne stupne motoru.
+ * Navazovaci bod bloku je VZDY posledni bod jeho standardu. Posledni bod otoceneho A je jeho pevna
+ * kopie (step.sync), takze oba bloky maji stejny pevny zacatek (konec predchoziho) i konec.
  */
 function resolveJunctions() {
   let st = startState();
-  P.blocks.forEach((B) => {
-    const end = compileSteps(B.variants.std || [], st).end;
-    if (B.junction && B.jPin) {
-      if (B.jPin.pending) {                           // zmena ve stupnich (pole, tlacitko) -> prepinout na novou polohu
-        const J = B.junction;
-        B.jPin = pinFrom({ ...J, ...slacksAfter(end, J) }, B.jPin.arm || 1);
-      } else {
-        const arm = B.jPin.arm || 1, q = tip(end, arm);
-        if (Math.hypot(q.x - B.jPin.x, q.y - B.jPin.y) < 0.15) {
-          // konec standardu uz na navazovacim bodu stoji (do 1,5 mm, zaokrouhleni stupnu): prevzit jeho
-          // motory, jinak by se kvuli prahu vule rotor "dojel" o celou vuli jinam
-          const a = round(arm === 2 ? end.a2 : end.a1);
-          B.junction = { r: round(end.r), a1: a, a2: a };
-        } else {
-          const m = fromXY(B.jPin.x, B.jPin.y, arm, end), a = round(clampArm(m.a));
-          B.junction = { r: m.r, a1: a, a2: a };    // A i D stejne (kvuli prohazovani ramen)
-        }
-      }
-    }
+  P.blocks.forEach((B, bi) => {
+    const std = B.variants.std || [];
+    const end = compileSteps(std, st).end;
+    if (std.length) {
+      B.junction = { r: round(end.r), a1: round(end.a1), a2: round(end.a2) };
+      B.jPin = null;
+      syncOneEnd(B, bi === 0 ? blockStart(B, "A") : st);
+    } else { B.junction = null; B.jPin = null; }
     st = B.junction ? { ...B.junction, ...slacksAfter(end, B.junction) } : end;
   });
+}
+/** posledni krok otoceneho A = kopie posledniho kroku standardu (dojezd na navazovaci bod) */
+function syncOneEnd(B, start) {
+  const one = B.variants.one || [], std = B.variants.std, J = B.junction;
+  one.forEach((s, i) => { if (s.sync && i < one.length - 1) delete s.sync; });   // uz neni posledni
+  if (!one.length || !J) return;
+  const ls = std[std.length - 1], last = one[one.length - 1];
+  const fill = (s) => Object.assign(s, { mode: "D", r: J.r, a1: J.a1, a2: J.a2, v: ls.v, split: ls.split ? [...ls.split] : null,
+                                         c: ls.c || "", pin: null, h1: null, h2: null, sync: true });
+  if (last.sync) { fill(last); return; }
+  const end = compileSteps(one, start).end;
+  if (sameState(end, J)) {                   // uz tam konci
+    if (last.mode === "D" || last.mode === "R" || last.mode === "A" || last.mode === "RA" || last.mode === "AR") fill(last);
+    return;
+  }
+  one.push(fill(newStep({})));
 }
 /** a pro rameno arm -> {a1,a2} se zachovanim rozdilu trim = a2 - a1 */
 function armsFrom(a, arm, trim) { return arm === 2 ? { a1: a - trim, a2: a } : { a1: a, a2: a + trim }; }
@@ -835,7 +840,7 @@ function renderMap() {
     for (const arm of show2 ? [2, 1] : [1]) {
       const q = tip(J, arm), r = 1.7;
       const cls = "p-junction" + (arm === 2 ? " p2" : "") + (bi === edit.b ? " cur" : "");
-      h.push(`<path class="${cls}" ${bi === edit.b ? `data-kind="j" data-arm="${arm}"` : ""} d="M${q.x} ${q.y - r} L${q.x + r} ${q.y} L${q.x} ${q.y + r} L${q.x - r} ${q.y} Z"><title>navazovací bod: ${esc(B.name)}</title></path>`);
+      h.push(`<path class="${cls}" d="M${q.x} ${q.y - r} L${q.x + r} ${q.y} L${q.x} ${q.y + r} L${q.x - r} ${q.y} Z"><title>navazovací bod: ${esc(B.name)}</title></path>`);
     }
   });
   compiled.perStep.forEach((st, i) => {
@@ -1019,7 +1024,7 @@ function renderList() {
       <span class="m${s.mode === "raw" ? " raw" : ""}${s.pin ? " pinned" : ""}" title="${s.pin ? "připnutý k mapě" : s.mode === "raw" ? "" : "drží stupně motorů"}">${MODE_TAG[s.mode]}</span>
       <span class="vals">${st ? valsText(s, st) : ""}</span>
       <span class="t">${ps ? fmt(ps.T) + " s" : ""}</span>
-      ${s.c ? `<span class="c">${esc(s.c)}</span>` : ""}
+      ${s.sync ? `<span class="c" title="Kopie posledního bodu standardu, upravuj ten">🔒 navazovací bod (kopie standardu)</span>` : s.c ? `<span class="c">${esc(s.c)}</span>` : ""}
       ${ps && ps.warn.length ? `<span class="w">${esc(ps.warn[0])}</span>` : ""}
     </li>`;
   };
@@ -1224,6 +1229,7 @@ function select(i) {
 function setTarget(i, t, { push = true } = {}) {
   const s = P.steps[i];
   if (!s || s.mode === "raw") return;
+  if (s.sync) { toast("Poslední bod otočeného A je kopie konce standardu, upravuj poslední bod standardu", true); return; }
   if (push) pushHistory();
   // posledni bod standardu, ktery lezi na navazovacim bodu, ho tahne s sebou
   const B = P.blocks[edit.b];
@@ -1328,6 +1334,7 @@ svg.addEventListener("pointerdown", (ev) => {
   if (kind === "pt") {
     const i = +t.dataset.i;
     if (i !== sel) select(i);
+    if (P.steps[i].sync) { toast("Poslední bod otočeného A je kopie konce standardu, upravuj poslední bod standardu"); return; }
     if (P.steps[i].mode !== "raw") { drag = { kind: "pt", i, arm: +t.dataset.arm || 1, moved: false, start: snapshot() }; svg.setPointerCapture(ev.pointerId); }
     return;
   }
@@ -1545,11 +1552,8 @@ function duplicate() {
 }
 function del() {
   const B = P.blocks[edit.b];
-  if (sel < 0) {                         // nic vybraneho: smazat navazovaci bod bloku
-    if (!B.junction) return;
-    pushHistory(); B.junction = null; B.jPin = null; refresh(true);
-    toast("Navazovací bod bloku smazán"); return;
-  }
+  if (sel < 0) { if (B.junction) toast("Navazovací bod je vždy poslední bod standardu, nejde smazat zvlášť"); return; }
+  if (P.steps[sel] && P.steps[sel].sync) { toast("Tenhle bod je kopie navazovacího bodu standardu, nejde smazat", true); return; }
   pushHistory();
   P.steps.splice(sel, 1);
   // prazdny blok: smazat i navazovaci bod, jinak by v mape zustal bod, ktery nejde vybrat ani smazat
@@ -1957,6 +1961,8 @@ function renderBlockTab() {
   document.querySelectorAll("#bPreview button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.pv === (B.pair ? B.preview : "std")));
   const J = B.junction;
   set("bJr", J ? J.r : ""); set("bJa", J ? J.a1 : "");
+  $("bJr").readOnly = $("bJa").readOnly = true;                     // navazovaci bod = konec standardu
+  $("btnJunctionSel").hidden = $("btnJunctionClear").hidden = true;
   $("bJr").placeholder = $("bJa").placeholder = "není";
   set("bJmode", B.jmode || "D");
   if (!$("bJv").options.length) fillSpeedSelect($("bJv"), B.jv || "fast"); else set("bJv", B.jv || "fast");
