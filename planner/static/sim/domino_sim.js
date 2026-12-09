@@ -146,7 +146,7 @@
 
   // ------------------------------------------------------------------ bodování (podle zadání 2026; stejné jako sim/core.js)
   // pieces: [{x, y, a, front, back}]  (a = směr konce front ve stupních, střed zóny = osa rotoru)
-  function score(pieces) {
+  function score(pieces, k = 1) {      // k = shovivavost: nasobi vsechny tolerance spoje (1 = presne podle zadani)
     const L = PIECE.L, W = PIECE.W, YEL = FIELD.yellow;
     const G = pieces.map(p => ({ x: p.x, y: p.y, ux: Math.cos(p.a * D), uy: Math.sin(p.a * D), m: p }));
     const corners = g => [[1, 1], [1, -1], [-1, -1], [-1, 1]].map(([su, sv]) => [g.x + su * L / 2 * g.ux - sv * W / 2 * g.uy, g.y + su * L / 2 * g.uy + sv * W / 2 * g.ux]);
@@ -163,13 +163,13 @@
         for (let ej = 0; ej < 2; ej++) { const B = endInfo(G[j], ej);
           if (A.col !== B.col) continue;
           if (i < j) { const dev = angDeg(A.dx, A.dy, -B.dx, -B.dy), rx = B.px - A.px, ry = B.py - A.py, gap = rx * A.dx + ry * A.dy, lat = -rx * A.dy + ry * A.dx;
-            if (dev <= 10 && Math.abs(gap) <= 5 && Math.abs(lat) <= 5) cand.push({ i, ei, j, ej, perp: false, q: dev / 10 + Math.abs(gap) / 5 + Math.abs(lat) / 5 }); }
+            if (dev <= 10 * k && Math.abs(gap) <= 5 * k && Math.abs(lat) <= 5 * k) cand.push({ i, ei, j, ej, perp: false, q: dev / 10 + Math.abs(gap) / 5 + Math.abs(lat) / 5 }); }
           const dev = Math.abs(90 - angDeg(A.dx, A.dy, B.dx, B.dy));
-          if (dev <= 10) for (const side of [1, -1]) { const nx = -A.dy * side, ny = A.dx * side;
-            if (angDeg(-B.dx, -B.dy, nx, ny) > 15) continue;
+          if (dev <= 10 * k) for (const side of [1, -1]) { const nx = -A.dy * side, ny = A.dx * side;
+            if (angDeg(-B.dx, -B.dy, nx, ny) > 15 * k) continue;
             const faceX = G[i].x + nx * W / 2, faceY = G[i].y + ny * W / 2, gap = (B.px - faceX) * nx + (B.py - faceY) * ny;
             const bOuter = (B.px + A.dx * W / 2 - A.px) * A.dx + (B.py + A.dy * W / 2 - A.py) * A.dy;
-            if (Math.abs(gap) <= 5 && Math.abs(bOuter) <= 5) cand.push({ i, ei, j, ej, perp: true, q: dev / 10 + Math.abs(gap) / 5 + Math.abs(bOuter) / 5 }); }
+            if (Math.abs(gap) <= 5 * k && Math.abs(bOuter) <= 5 * k) cand.push({ i, ei, j, ej, perp: true, q: dev / 10 + Math.abs(gap) / 5 + Math.abs(bOuter) / 5 }); }
         } } }
     cand.sort((a, b) => a.q - b.q);
     const used = new Set(), J = [];

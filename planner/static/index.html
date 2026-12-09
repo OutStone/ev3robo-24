@@ -296,6 +296,9 @@
         </div>
         <label class="check" title="Nesimuluje se nic před blokem: dílky začnou ve výchozím rozložení a robot na startu bloku. Simuluje se blok, který právě upravuješ."><input type="checkbox" id="simBlockOnly"> simulovat jen upravovaný blok (ne celou trasu)</label>
         <label class="check"><input type="checkbox" id="simShow" checked> ukázat výsledek v mapě</label>
+        <label class="check" title="Zvýrazní dílky, které se počítají jako spojené (zeleně uzavřený kruh, oranžově ostatní skupiny), a označí místa spojů"><input type="checkbox" id="simJoints"> ukázat spojené dílky</label>
+        <label class="field" title="Kolikrát větší tolerance se u spojů uznají (úhel, mezera, boční posun). ×1 = přesně podle zadání. Mění jen počítání bodů, ne fyziku.">Bodování
+          <select id="simTol"><option value="1">přesně podle zadání</option><option value="1.5">mírně shovívavé (×1,5)</option><option value="2">shovívavé (×2)</option><option value="3">velmi shovívavé (×3)</option></select></label>
         <div class="row">
           <label class="check"><input type="checkbox" id="simNoise"> náhodné chyby (tření, úhel, rameno), seed</label>
           <input type="number" id="simSeed" value="1" min="1" style="width:64px">

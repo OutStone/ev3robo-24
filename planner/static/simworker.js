@@ -12,7 +12,7 @@ onmessage = (ev) => {
     const sc = S.score(S.piecesAfter(pieces, res.final));
     const P = S.PLANS[layout];
     const slotErr = P ? P.piece.map((k, s) => Math.hypot(res.final[k][0] - S.SLOTS[s][0], res.final[k][1] - S.SLOTS[s][1])) : null;
-    postMessage({ id, ok: true, frames: res.frames, final: res.final, total: sc.total,
+    postMessage({ id, ok: true, frames: res.frames, final: res.final, start: pieces, total: sc.total,
                   groups: sc.groups.map((g) => ({ n: g.n, closed: g.closed, pts: g.pts })),
                   slotErr, ms: Date.now() - t0 });
   } catch (e) {

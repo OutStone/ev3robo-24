@@ -63,7 +63,7 @@ const PIECE_COL = { B: "#2f6fd6", R: "#e03b3b", G: "#2fa84f", Y: "#f2c40f" };
 /** bod mapy (cm, y dolu) -> mm simulace */
 const toSim = (q) => ({ x: (q.x - FIELD.w / 2) * 10, y: (FIELD.h / 2 - q.y) * 10 });
 const simUI = { layout: "A", slots: true, show: true, result: null, frame: 0, playing: false, running: false,
-                auto: true, blockOnly: false, speed: 1, pending: null, lastKeys: null, noise: false, seed: 1, stale: false, jobId: 0 };
+                auto: true, blockOnly: false, speed: 1, pending: null, lastKeys: null, noise: false, seed: 1, stale: false, jobId: 0, tol: 1, joints: false };
 
 const MODE_TAG = { D: "2D", RA: "R›A", AR: "A›R", R: "R", A: "A", curve: "křivka", raw: "?" };
 
@@ -808,6 +808,21 @@ function renderMap() {
       const swap = flipped.includes(SIM_NAMES[i]) && !fl[i];
       h.push(pieceSVG(x, y, a, swap ? start[i].back : start[i].front, swap ? start[i].front : start[i].back, simFrame ? "moved" : ""));
     });
+    if (simUI.joints && simFrame && simShown()) {     // spojene dilky: ramecek skupiny (zelena = uzavreny kruh) a znacka spoje
+      const sc = simScoreOf(simUI.result, simFrame.pieces), Lh = SIM.PIECE.L / 2;
+      for (const g of sc.groups) {
+        if (g.n < 2) continue;
+        for (const i of g.pieces) {
+          const [x, y, a] = simFrame.pieces[i], q = mm(x, y);
+          h.push(`<rect class="join-hl${g.closed ? " closed" : ""}" x="-6.2" y="-3" width="12.4" height="6" rx="1" transform="translate(${q.x.toFixed(2)} ${q.y.toFixed(2)}) rotate(${(-a).toFixed(2)})"><title>spojená skupina ${g.n} dílků${g.closed ? " (uzavřená)" : ""}, ${g.pts} b.</title></rect>`);
+        }
+      }
+      const endXY = (i, e) => { const [x, y, a] = simFrame.pieces[i], r = a * Math.PI / 180, s = e ? 1 : -1; return mm(x + s * Lh * Math.cos(r), y + s * Lh * Math.sin(r)); };
+      for (const J of sc.joints) {
+        const A = endXY(J.i, J.ei), B = endXY(J.j, J.ej);
+        h.push(`<circle class="join-dot${J.perp ? " perp" : ""}" cx="${((A.x + B.x) / 2).toFixed(2)}" cy="${((A.y + B.y) / 2).toFixed(2)}" r="1.1"><title>spoj${J.perp ? " do T" : ""}</title></circle>`);
+      }
+    }
     for (const n of flipped) {                        // ramecek jde s dilkem i behem prehravani simulace
       const i = SIM_NAMES.indexOf(n); if (i < 0 || !poses[i]) continue;
       const [x, y, a] = poses[i], q = mm(x, y);
@@ -1154,12 +1169,15 @@ let lastSimSig = null;
 /** otisk trasy pro simulaci: zmena = vysledek simulace je zastaraly */
 function simSignature() {
   return JSON.stringify([compiled.route.cmds.map((c) => [c.t, c.to, c.V]), compiled.route.blocks[0] && compiled.route.blocks[0].start,
-                         P.flips, P.calib, simUI.blockOnly ? edit.b : -1, edit.b, edit.v]);
+                         P.flips, P.calib, simUI.blockOnly ? edit.b : -1, edit.b, edit.v,
+                         // upravovana varianta (napr. otoceny A) se simuluje misto nahledu: jeji zmena musi simulaci zneplatnit
+                         compiled.editRes.cmds.map((c) => [c.t, c.to, c.V]), compiled.editRes.start]);
 }
 /** nastaveni zobrazeni (zaskrtavatka): spolecne pro vsechny mapy, pamatuje se v prohlizeci */
-const VIEW_OPTS = ["optArm2", "optArmsAll", "optReal", "optReach", "simSlots", "simShow", "simAuto", "simBlockOnly", "simNoise"];
+const VIEW_OPTS = ["optArm2", "optArmsAll", "optReal", "optReach", "simSlots", "simShow", "simAuto", "simBlockOnly", "simNoise", "simJoints"];
+const VIEW_SEL = ["simTol"];                       // vyberove seznamy zobrazeni (hodnota, ne zaskrtnuti)
 function saveViewOpts() {
-  const o = {}; VIEW_OPTS.forEach((id) => { o[id] = $(id).checked; });
+  const o = {}; VIEW_OPTS.forEach((id) => { o[id] = $(id).checked; }); VIEW_SEL.forEach((id) => { o[id] = $(id).value; });
   try { localStorage.setItem("spinner-view-opts", JSON.stringify(o)); } catch (e) { /* nic */ }
 }
 function restoreViewOpts() {
@@ -1167,9 +1185,11 @@ function restoreViewOpts() {
   if (!o) return;
   VIEW_OPTS.forEach((id) => { if (typeof o[id] === "boolean") $(id).checked = o[id]; });
   simUI.slots = $("simSlots").checked; simUI.show = $("simShow").checked; simUI.auto = $("simAuto").checked;
+  VIEW_SEL.forEach((id) => { if (typeof o[id] === "string" && [...$(id).options].some((x) => x.value === o[id])) $(id).value = o[id]; });
   simUI.blockOnly = $("simBlockOnly").checked; simUI.noise = $("simNoise").checked;
+  simUI.joints = $("simJoints").checked; simUI.tol = +$("simTol").value || 1;
 }
-document.addEventListener("change", (ev) => { if (VIEW_OPTS.includes(ev.target.id)) saveViewOpts(); });
+document.addEventListener("change", (ev) => { if (VIEW_OPTS.includes(ev.target.id) || VIEW_SEL.includes(ev.target.id)) saveViewOpts(); });
 /** co je zrovna vybrane a otevrene: ulozi se s mapou, po obnoveni stranky je to zase tam */
 let curTab = "point";
 function uiState() {
@@ -1561,7 +1581,7 @@ function stepsPick(ev) {
   const li = ev.target.closest(".step, .step-head"); if (!li) return;
   if (li.dataset.zero) { if (edit.b !== 0) selectBlock(0, "std"); $("toolStart").onclick(); return; }
   const b = +li.dataset.b, v = li.dataset.v;
-  if (b !== edit.b || v !== edit.v) selectBlock(b, v);
+  if (b !== edit.b || v !== edit.v) selectBlock(b, v, true);
   if (li.classList.contains("step")) select(+li.dataset.i);
 }
 $("steps").addEventListener("pointerdown", (ev) => {
@@ -1692,8 +1712,22 @@ $("btnTakeRobot").onclick = () => {
 };
 
 // ================================================================ bloky
-function selectBlock(b, v) {
-  edit.b = b; edit.v = v || edit.v;
+/**
+ * chosen = uzivatel kliknul na variantu v tabulce vlevo: ta se stane tim, co jede v celé trase (B.preview),
+ * takze simulace, mapa i log jedou vzdy to, co je vybrane. Jinak se upravuje varianta, ktera v bloku zrovna jede.
+ */
+function selectBlock(b, v, chosen = false) {
+  const B = P.blocks[b];
+  if (B && B.pair) {
+    if (chosen && v) {
+      if (B.mono === 0 || B.mono === 1) { B.mono = null; toast("Jednobarevný dílek u bloku vypnut: jede přesně to, co vybereš (zapneš ho znovu v záložce Blok)"); }
+      const pv = B.preview || "std";
+      B.preview = v === "std" ? "std" : (pv === "A" || pv === "D" || pv === "AD" ? pv : "A");
+    }
+    const k = B.preview || "std";
+    v = k === "std" ? "std" : "one";
+  } else v = "std";
+  edit.b = b; edit.v = v;
   bindSteps();
   sel = -1;
   refresh(true);
@@ -1713,7 +1747,8 @@ function blocksPick(ev) {
   if (ev.target.closest(".bshow")) return;           // zaskrtavatko nevybira blok
   if (ev.target.id === "btnViewAll") { viewSet.clear(); refresh(); return; }
   const chip = ev.target.closest(".vchip");
-  if (chip) { selectBlock(+chip.dataset.b, chip.dataset.v); return; }
+  if (chip) { const cb = P.blocks[+chip.dataset.b], monoOn = cb && (cb.mono === 0 || cb.mono === 1);
+    if (+chip.dataset.b === edit.b && chip.dataset.v === edit.v && !monoOn) return; pushHistory(); selectBlock(+chip.dataset.b, chip.dataset.v, true); return; }
   const li = ev.target.closest(".block");
   if (!li) return;
   if (+li.dataset.b !== edit.b) selectBlock(+li.dataset.b, "std");
@@ -1896,7 +1931,7 @@ $("btnVarToStdSwap").onclick = () => variantOp("toStdSwap");
 $("btnVarArmsHere").onclick = () => variantOp("armsHere");
 document.querySelectorAll("#bPreview button").forEach((b) => b.onclick = () => {
   const B = P.blocks[edit.b]; if (!B.pair) return;
-  pushHistory(); B.preview = b.dataset.pv; refresh();
+  pushHistory(); B.preview = b.dataset.pv; selectBlock(edit.b);    // upravuje se varianta, ktera ted jede
 });
 $("btnJunctionSel").onclick = () => {
   const st = sel >= 0 ? compiled.states[sel] : compiled.editRes.comp.end;
@@ -1957,7 +1992,7 @@ function applyFlips(str) {
     B.preview = fa && fd ? "AD" : fa ? "A" : fd ? "D" : "std";
   }
   P.flips = d;
-  refresh();
+  selectBlock(edit.b);
   return true;
 }
 $("btnFlips").onclick = () => { if (applyFlips($("bFlips").value)) toast("Náhled nastaven podle otočených dílků"); };
@@ -2027,8 +2062,10 @@ function renderBlockTab() {
 function simFlips() {
   const d = P.flips || "0".repeat(16);
   // dvojice upravovaneho bloku: dilky podle varianty, kterou prave upravujes (standard = nic, otoceny A = dilek A otoceny)
-  const pr = (P.blocks[edit.b] || {}).pair;
-  return SIM_NAMES.map((n) => (pr && (n === pr[0] || n === pr[1]) ? n === pr[0] && edit.v === "one" : d[ORDER.indexOf(n)] === "1"));
+  const pr = (P.blocks[edit.b] || {}).pair, rb = compiled && compiled.route.blocks[edit.b];
+  const k = rb ? rb.key : edit.v === "one" ? "A" : "std";             // varianta, ktera opravdu jede
+  const fl = [k === "A" || k === "AD", k === "D" || k === "AD"];
+  return SIM_NAMES.map((n) => (pr && (n === pr[0] || n === pr[1]) ? fl[n === pr[0] ? 0 : 1] : d[ORDER.indexOf(n)] === "1"));
 }
 function simStartPieces() { return SIM.startPieces(simUI.layout, simFlips()); }
 /** snimek simulace, ktery se ma kreslit (nebo null) */
@@ -2079,11 +2116,12 @@ function buildTraj(starts, bi) {      // starts (volitelne pole): sem se zapise 
 /** prikazy bloku bi (vcetne dojezdu na navazovaci bod), nebo cele trasy */
 const simCmds = (bi) => {
   // upravovany blok jede ve variante, kterou prave upravujes (standard / otoceny A), ostatni podle nahledu
-  const ed = compiled.editRes.cmds.map((c) => ({ ...c, block: edit.b }));
-  if (bi != null) return bi === edit.b ? ed : compiled.route.cmds.filter((c) => c.block === bi);
-  return compiled.route.blocks.flatMap((rb, i) => (i === edit.b ? ed : compiled.route.cmds.filter((c) => c.block === i)));
+  // upravovana varianta = varianta, ktera jede (viz selectBlock), vcetne automatiky jednobarevneho dilku, takze
+  // simulace bere vzdy presne to, co pojede v trase
+  if (bi != null) return compiled.route.cmds.filter((c) => c.block === bi);
+  return compiled.route.cmds;
 };
-const simStartOf = (bi) => { const i = bi == null ? 0 : bi; return i === edit.b ? compiled.editRes.start : compiled.route.blocks[i].start; };
+const simStartOf = (bi) => { const i = bi == null ? 0 : bi; return compiled.route.blocks[i].start; };
 const simScopeBlock = () => (simUI.blockOnly ? edit.b : null);       // null = cela trasa
 let simWorker = null;
 function runSim() {
@@ -2134,6 +2172,11 @@ function runSim() {
                           params: simUI.noise ? { seed: simUI.seed } : {} });
   renderSim();
 }
+/** body z koncove polohy dilku podle zvolene shovivavosti (bez nove simulace) */
+function simScoreOf(r, poses) {
+  const p = poses || r.final;
+  return SIM.score(SIM.piecesAfter(r.start, p), simUI.tol);
+}
 function renderSim() {
   if (!SIM) { $("simNote").hidden = false; return; }
   $("simLayout").value = simUI.layout;
@@ -2143,9 +2186,10 @@ function renderSim() {
   const r = simUI.result, out = $("simOut");
   if (!r) out.innerHTML = `<span class="hint">Zatím nesimulováno. Simuluje se celá trasa, upravovaný blok v té variantě, kterou právě upravuješ (standard nebo otočený A), ostatní podle náhledu.</span>`;
   else {
-    const g = r.groups.filter((x) => x.n > 1).map((x) => x.n + (x.closed ? " uzavřená" : "")).join(", ") || "žádné spoje";
+    const sc = r.start ? simScoreOf(r) : r;
+    const g = sc.groups.filter((x) => x.n > 1).map((x) => x.n + (x.closed ? " uzavřená" : "")).join(", ") || "žádné spoje";
     let html = (simUI.resultScope != null && P.blocks[simUI.resultScope]
-      ? `<div class="hint">Jen blok ${simUI.resultScope + 1} (${esc(P.blocks[simUI.resultScope].name)}), dílky začínají ve výchozím rozložení.</div>` : "") + `<div class="score"><b>${r.total}</b> bodů</div><div class="hint">skupiny: ${esc(g)}<br>jízda ${fmt(r.frames[r.frames.length - 1].t)} s, výpočet ${fmt(r.ms / 1000)} s</div>`;
+      ? `<div class="hint">Jen blok ${simUI.resultScope + 1} (${esc(P.blocks[simUI.resultScope].name)}), dílky začínají ve výchozím rozložení.</div>` : "") + `<div class="score"><b>${sc.total}</b> bodů${simUI.tol > 1 ? ` <span class="hint">(shovívavost ×${simUI.tol})</span>` : ""}</div><div class="hint">skupiny: ${esc(g)}<br>jízda ${fmt(r.frames[r.frames.length - 1].t)} s, výpočet ${fmt(r.ms / 1000)} s</div>`;
     if (r.slotErr) html += `<div class="slots">${r.slotErr.map((e, i) => `<span class="${e <= 5 ? "ok" : e <= 15 ? "mid" : "bad"}" title="cílové místo ${i + 1}">${Math.round(e)}</span>`).join("")}</div><div class="hint">odchylka od cílových míst v mm (plán ${simUI.layout}, do 5 mm se spoj počítá)</div>`;
     if (simUI.stale) html += `<div class="note warn">Trasa se od simulace změnila.</div>`;
     out.innerHTML = html;
@@ -2159,7 +2203,7 @@ function renderSim() {
     $("simTl").textContent = fmt(r.frames[Math.min(simUI.frame, r.frames.length - 1)].t) + " s";
     $("simPlay").textContent = simUI.playing ? "Pauza" : "Přehrát";
     $("simSpeed").textContent = simUI.speed + "×";
-    $("simScore").textContent = r.total + " b.";
+    $("simScore").textContent = (r.start ? simScoreOf(r).total : r.total) + " b.";
   }
 }
 /** prehrat / zastavit video simulace (tlacitko Prehrat i mezernik); na konci zacne od zacatku */
@@ -2198,6 +2242,8 @@ if (SIM) {
   };
   $("simAuto").onchange = () => { simUI.auto = $("simAuto").checked; if (simUI.auto) runSim(); };
   $("simNoise").onchange = () => { simUI.noise = $("simNoise").checked; };
+  $("simTol").onchange = () => { simUI.tol = +$("simTol").value || 1; renderSim(); renderMap(); };       // jen znovu spocitat body, bez nove simulace
+  $("simJoints").onchange = () => { simUI.joints = $("simJoints").checked; renderMap(); };
   $("simSeed").onchange = () => { simUI.seed = Math.max(1, +$("simSeed").value || 1); };
   $("simRun").onclick = runSim;
   $("simPlay").onclick = toggleSimPlay;
@@ -2605,7 +2651,8 @@ function loadProject(o) {
   delete P.steps;
   if (!o.jauto) migrateJunctions();                      // starsi projekt: navazovaci bod byl zvlast
   const ui = P.ui || {}; delete P.ui;      // co bylo vybrane / otevrene, kdyz se projekt ukladal
-  edit.b = Number.isInteger(ui.b) ? ui.b : 0; edit.v = ui.v === "one" ? "one" : "std";
+  edit.b = Number.isInteger(ui.b) && P.blocks[ui.b] ? ui.b : 0;
+  { const B0 = P.blocks[edit.b]; edit.v = B0.pair && (B0.preview || "std") !== "std" ? "one" : "std"; }   // upravuje se to, co jede
   bindSteps();
   exportFormat = (P.export && P.export.format) || "dict";
   exportKind = ui.exportKind === "blocks" ? "blocks" : "flat";
@@ -2863,3 +2910,48 @@ async function init() {
   else toast("Server neběží: export, import a robot nepůjdou. Spusť python planner/server.py", true);
 }
 init();
+
+// ================================================================ velikost podoken (tazeni okraju), pismo se nemeni
+(function layoutSplitters() {
+  const main = document.querySelector(".main"), blocks = $("blocks"), key = "spinner-layout";
+  if (!main || !blocks) return;
+  let L = {}; try { L = JSON.parse(localStorage.getItem(key)) || {}; } catch (e) { L = {}; }
+  const save = () => { try { localStorage.setItem(key, JSON.stringify(L)); } catch (e) { /* nic */ } };
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const apply = () => {
+    const W = main.clientWidth;
+    if (L.wl) main.style.setProperty("--wl", clamp(L.wl, 160, Math.max(160, W - L.wr - 200 || W / 2)) + "px");
+    if (L.wr) main.style.setProperty("--wr", clamp(L.wr, 200, Math.max(200, W - 360)) + "px");
+    if (L.hb) { blocks.style.maxHeight = "none"; blocks.style.height = clamp(L.hb, 50, Math.max(50, main.clientHeight - 160)) + "px"; }
+  };
+  const mk = (cls, title) => { const d = document.createElement("div"); d.className = "split " + cls; d.title = title; return d; };
+  const drag = (el, onMove) => {
+    el.addEventListener("pointerdown", (ev) => {
+      ev.preventDefault(); el.setPointerCapture(ev.pointerId); el.classList.add("on");
+      const move = (e) => { onMove(e); apply(); };
+      const up = () => { el.classList.remove("on"); el.removeEventListener("pointermove", move); el.removeEventListener("pointerup", up); save(); renderMap(); };
+      el.addEventListener("pointermove", move); el.addEventListener("pointerup", up);
+    });
+    el.addEventListener("dblclick", () => { onMove(null); apply(); save(); renderMap(); });
+  };
+  const sl = mk("v left", "Tahem změníš šířku levého panelu (dvojklik = původní)");
+  const sr = mk("v right", "Tahem změníš šířku pravého panelu (dvojklik = původní)");
+  main.appendChild(sl); main.appendChild(sr);
+  drag(sl, (e) => { if (!e) { delete L.wl; main.style.removeProperty("--wl"); return; } L.wl = e.clientX - main.getBoundingClientRect().left; });
+  drag(sr, (e) => { if (!e) { delete L.wr; main.style.removeProperty("--wr"); return; } L.wr = main.getBoundingClientRect().right - e.clientX; });
+  const sh = mk("h", "Tahem změníš výšku seznamu bloků (dvojklik = původní)");
+  blocks.after(sh);
+  drag(sh, (e) => {
+    if (!e) { delete L.hb; blocks.style.height = ""; blocks.style.maxHeight = ""; return; }
+    L.hb = e.clientY - blocks.getBoundingClientRect().top;
+  });
+  // pomocne pozice dnes: vychozi sirky pro posuvniky
+  const place = () => {
+    const a = document.querySelector(".side.left"), b = document.querySelector(".side.right"), m = main.getBoundingClientRect();
+    sl.style.left = (a.getBoundingClientRect().right - m.left - 3) + "px";
+    sr.style.left = (b.getBoundingClientRect().left - m.left - 3) + "px";
+  };
+  const ro = new ResizeObserver(() => { apply(); place(); });
+  ro.observe(main); ro.observe(document.querySelector(".side.left")); ro.observe(document.querySelector(".side.right"));
+  apply(); place();
+})();
