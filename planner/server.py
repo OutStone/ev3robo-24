@@ -213,8 +213,8 @@ def safe_repo_path(rel):
     return os.path.join(REPO, rel)
 
 
-MAPS = os.path.join(HERE, "maps")
-MAP_BACKUPS = os.path.join(BACKUPS, "maps")
+MAPS = os.environ.get("PLANNER_MAPS_DIR") or os.path.join(HERE, "maps")      # PLANNER_MAPS_DIR: jen pro testy
+MAP_BACKUPS = os.path.join(MAPS, "_zalohy") if os.environ.get("PLANNER_MAPS_DIR") else os.path.join(BACKUPS, "maps")
 MAP_BACKUP_EVERY = 300          # s: nejvyse jedna zaloha za 5 minut automatickeho ukladani
 MAP_BACKUP_KEEP = 60            # kolik zaloh jedne mapy se necha
 
@@ -490,6 +490,11 @@ class Handler(BaseHTTPRequestHandler):
                 text = b.get("text", "")
                 return self.reply({"ok": True, "logs": list_logs(src=text), "calibs": list_calibs(src=text)})
             if url.path == "/api/map":
+                if b.get("delete"):                 # smazat soubor mapy (po zaloze), napr. pri presunu trasy jinam
+                    name = map_backup(b["map"], force=True, tag=".pred-smazanim")
+                    if os.path.exists(map_path(b["map"])):
+                        os.remove(map_path(b["map"]))
+                    return self.reply({"ok": True, "backup": name})
                 if b.get("backup_only"):            # jen zalohovat predanou verzi, soubor nemenit
                     name = map_backup(b["map"], data=map_text(b["project"]), tag=b.get("tag", ".local"))
                     return self.reply({"ok": True, "backup": name})

@@ -2406,6 +2406,38 @@ async function importMapFiles(map) {
   }
   return false;
 }
+/** zkopiruje (nebo presune) celou aktualni mapu do jine a prepne na ni */
+async function copyMapTo(to, move) {
+  const from = P.map;
+  await saveMapNow({ backup: true });
+  const proj = JSON.parse(serializeProject()); proj.map = to;
+  if (SERVER) {
+    const t = await api("/api/map?map=" + to);
+    if (t.project) await api("/api/map", { map: to, project: t.project, backup_only: true, tag: ".pred-kopii" });
+    const r = await api("/api/map", { map: to, project: proj, base: t.rev || "", force: true, backup: true });
+    if (!r.ok) { toast("Kopírování se nepovedlo: " + r.error, true); return; }
+    try { localStorage.setItem("spinner-synced-" + to, r.rev); } catch (e) { /* nic */ }
+  }
+  try { localStorage.setItem("spinner-map-" + to, JSON.stringify(proj)); } catch (e) { /* nic */ }
+  if (move) {                                          // zdroj se vyprazdni: smazat soubor i kopii v prohlizeci
+    if (SERVER) await api("/api/map", { map: from, delete: true });
+    try { localStorage.removeItem("spinner-map-" + from); localStorage.removeItem("spinner-synced-" + from); } catch (e) { /* nic */ }
+  }
+  await openMap(to, {});
+  toast(move ? `Trasa přesunuta z mapy ${from} do ${to}, mapa ${from} je prázdná` : `Trasa zkopírována z mapy ${from} do ${to}`);
+}
+$("btnMapCopy").onclick = () => {
+  $("copyTo").innerHTML = "ABCD".split("").filter((m) => m !== P.map).map((m) => `<option>${m}</option>`).join("");
+  $("copyMove").checked = false;
+  $("copyDlg").showModal();
+};
+$("copyCancel").onclick = () => $("copyDlg").close();
+$("copyGo").onclick = async () => {
+  const to = $("copyTo").value, move = $("copyMove").checked;
+  $("copyDlg").close();
+  if (!confirm(`${move ? "Přesunout" : "Zkopírovat"} celou mapu ${P.map} do mapy ${to}? Obsah mapy ${to} se přepíše.`)) return;
+  await copyMapTo(to, move);
+};
 $("mapSel").onchange = async () => {
   const to = $("mapSel").value;
   if (!P || to === P.map) return;

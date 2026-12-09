@@ -61,6 +61,7 @@ Když se notebook na 1,5 s odmlčí, robot sám zastaví. Klávesa Esc nebo tla�
 - **Zálohy**: před přepsáním se stará verze zkopíruje do `planner/backups/maps/` (nejvýš jedna za 5 minut, při přepnutí mapy vždy, drží se posledních 60 na mapu). Do gitu se nenosí, jsou jen u tebe.
 - **Po obnovení stránky** zůstane stejná mapa, vybraný bod, blok a varianta, zobrazené bloky, záložka a přiblížení. Tohle je jen v prohlížeči (každý má svůj výběr), v souboru mapy není.
 - **Git pull**: když se `MAPA_X.json` změní na disku (třeba po pullu), planner ho po návratu do okna načte znovu. Kdyby ses mezitím editoval, zeptá se, kterou verzi nechat, a druhou uloží do záloh.
+- **Kopírovat do mapy…** (tlačítko nahoře): zkopíruje celou trasu této mapy (bloky, kalibraci, start) do jiné mapy, volba **přesunout** navíc tuhle mapu vyprázdní (smaže `MAPA_X.json`). Přepsaný obsah se předtím zazálohuje. Hodí se, když se pracovalo omylem na špatné mapě.
 - **Čárkovaná ramena**: rameno bodu pod myší se ukáže čárkovaně, při tažení bodu i předchozí bod. Volba **ramena ve všech bodech** (nad mapou) je ukáže všude. Hodí se k navazování.
 
 ## Fyzika dílků (v2)

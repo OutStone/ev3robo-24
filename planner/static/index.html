@@ -15,6 +15,7 @@
   <label class="btn small" title="Mapa (rozložení dílků). Každá mapa má svůj projekt (kalibrace, bloky, výběr) v planner/maps/MAPA_X.json">Mapa
     <select id="mapSel"><option>A</option><option>B</option><option>C</option><option>D</option></select></label>
   <span class="hint" id="saveInd" title="Každá mapa A–D se ukládá sama do planner/maps/MAPA_X.json"></span>
+  <button class="btn small" id="btnMapCopy" title="Zkopíruje nebo přesune celou trasu této mapy do jiné mapy">Kopírovat do mapy…</button>
   <button class="btn small" id="btnOpen">Otevřít</button>
   <button class="btn small" id="btnSave" title="Ctrl+S">Uložit projekt</button>
   <div class="budget" title="Odhad času celé trasy proti délce zápasu">
@@ -487,6 +488,16 @@
   <h2>Otevřít projekt</h2>
   <div id="openList" class="group" style="margin:12px 0"></div>
   <div class="row" style="justify-content:flex-end"><button class="btn" id="openClose">Zavřít</button></div>
+</dialog>
+
+<dialog id="copyDlg">
+  <h2>Kopírovat trasu do jiné mapy</h2>
+  <div class="hint">Zkopíruje se všechno: bloky, trasy, kalibrace i start. Obsah cílové mapy se přepíše (jeho záloha zůstane v planner/backups/maps).</div>
+  <div class="group" style="margin:12px 0">
+    <label class="f">Do mapy<select id="copyTo"></select></label>
+    <label class="check"><input type="checkbox" id="copyMove"> přesunout (tahle mapa se vyprázdní)</label>
+  </div>
+  <div class="row" style="justify-content:flex-end"><button class="btn" id="copyCancel">Zrušit</button><button class="btn primary" id="copyGo">Provést</button></div>
 </dialog>
 
 <div id="toast" role="status" aria-live="polite"></div>

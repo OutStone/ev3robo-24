@@ -58,6 +58,11 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .top .proj:hover, .top .proj:focus { border-color: #56655d; background: #26342e; }
 .top .btn { background: #2b3a33; border-color: #3d4d45; color: #eef2ef; }
 .top .btn:hover { background: #36473f; }
+/* v tmave liste: vyber mapy a stav ukladani musi byt citelne */
+.top select { background: #1d2924; color: #eef2ef; border: 1px solid #56655d; border-radius: 6px; padding: 3px 6px; font-weight: 600; margin-left: 4px; }
+.top select option { background: #1d2924; color: #eef2ef; }
+.top .hint { color: #b9c6bf; }
+.top .hint.err { color: #ff9b8f; font-weight: 600; }
 
 .budget { margin-left: auto; display: flex; align-items: center; gap: 10px; min-width: 260px; }
 .budget-bar { position: relative; width: 170px; height: 10px; background: #33423b; border-radius: 5px; overflow: hidden; }
