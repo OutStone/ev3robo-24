@@ -50,6 +50,10 @@ Když se notebook na 1,5 s odmlčí, robot sám zastaví. Klávesa Esc nebo tla�
 - **Vysunutí zvlášť** (T): tažení bodu a šipky ↑↓ mění jen vysunutí jednoho ramene (1 = A, 2 = D), úhel rotoru zůstává. Hodí se pro variantu s otočeným dílkem.
 - **Delete** bez vybraného bodu smaže navazovací bod bloku; smazáním posledního kroku bloku zmizí i jeho navazovací bod.
 
+- **Prohodit / zkopírovat varianty** (Blok → Varianty): „Prohodit standard ⇄ otočený A“, „Standard → otočený A“, „Otočený A → standard“. Kopíruje celé kroky. Otočený D (prohozená ramena) a oba otočené (D jako A) se dál dopočítají samy.
+- **Ramena A ⇄ D**: tlačítka „… ramena A ⇄ D“ zkopírují variantu s prohozenými rameny (A pojede to, co jelo D, rotor stejný), nebo prohodí ramena přímo v té variantě. Body připnuté k mapě se přepnou na druhé rameno, křivky se rozsekají na krátké kroky.
+- **Jednobarevný dílek** (Blok → Varianty): u dvojice vyber, který dílek je jednobarevný. Jeho otočení nevadí, takže jede vždy kratší varianta (podle času), třeba rovnou „oba otočené“ místo jednoho. Planner to předpočítá do exportu (`'mono'`, `'use'` v `BLOCKS`), kostka jen přepíše variantu.
+
 ## Fyzika dílků (v2)
 
 - Záložka **Simulace** projede celou trasu (varianty z náhledu) a spočítá, kam se dílky posunou: tření o podložku, mustr uprostřed, packy L na čepu s pružinou a pevným hrotem. Výpočet běží na pozadí, celá jízda trvá asi 1 s.

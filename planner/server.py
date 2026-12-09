@@ -143,6 +143,10 @@ def format_blocks(name, blocks):
     out = ["%s= [" % name]
     for b in blocks:
         out.append(" {'name': %r, 'pair': %r," % (b.get("name", ""), b.get("pair")))
+        if b.get("mono") is not None:
+            out.append("  'mono': %r," % (b["mono"],))
+        if b.get("use"):
+            out.append("  'use': %r," % (b["use"],))
         if b.get("start"):
             out.append("  'start': %r," % (b["start"],))
         for k in ("std", "A", "D", "AD"):

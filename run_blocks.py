@@ -92,7 +92,9 @@ def variant_key(block, flipped):
         return 'std'
     fa = flipped[ORDER.index(block['pair'][0])]
     fd = flipped[ORDER.index(block['pair'][1])]
-    return 'AD' if fa and fd else 'A' if fa else 'D' if fd else 'std'
+    k = 'AD' if fa and fd else 'A' if fa else 'D' if fd else 'std'
+    # jednobarevny dilek: planner predpocital, ktera varianta je kratsi ('use')
+    return block.get('use', {}).get(k, k)
 
 
 def build_log(blocks, flipped):

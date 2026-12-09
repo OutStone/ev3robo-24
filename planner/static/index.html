@@ -199,6 +199,20 @@
       <div class="group" id="bVarGroup">
         <h3>Varianty</h3>
         <div class="note">Kreslíš dvě: <b>standard</b> a <b>otočený A</b> (otočený dílek u ramene A). <b>Otočený D</b> si planner udělá prohozením ramen a <b>oba otočené</b> tak, že rameno D zopakuje pohyb ramene A. Variantu přepneš v seznamu bloků.</div>
+        <div class="row">
+          <button class="btn small" id="btnVarSwap" title="Prohodí celé kroky standardu a otočeného A">Prohodit standard ⇄ otočený A</button>
+          <button class="btn small" id="btnVarToOne">Standard → otočený A</button>
+          <button class="btn small" id="btnVarToStd">Otočený A → standard</button>
+        </div>
+        <div class="hint">S prohozenými rameny: A pojede to, co jelo D (rotor stejný). Hodí se, když v otočeném jede A to, co ve standardu D.</div>
+        <div class="row">
+          <button class="btn small" id="btnVarToOneSwap">Standard → otočený A, ramena A ⇄ D</button>
+          <button class="btn small" id="btnVarToStdSwap">Otočený A → standard, ramena A ⇄ D</button>
+          <button class="btn small" id="btnVarArmsHere">Prohodit A ⇄ D v téhle variantě</button>
+        </div>
+        <label class="f">Jednobarevný dílek (jeho otočení nevadí)<select id="bMono"></select></label>
+        <div class="hint">Když je jeden dílek jednobarevný, jede vždy ta varianta, která je kratší (třeba rovnou oba otočené místo jednoho). Platí v mapě i v exportu pro kostku.</div>
+        <div class="note" id="bMonoInfo"></div>
         <label class="f">Která varianta jede v mapě a v Move_log</label>
         <div class="seg" id="bPreview" role="group" aria-label="Náhled varianty">
           <button data-pv="std">standard</button>
