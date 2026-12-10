@@ -70,14 +70,14 @@ def move_info():
     global t,Move_log
     gap = '           '
     if Move_log[-1]['t'] == 'R':
-        print(gap + 'R:',round(Move_log[-1]['xy'][0][0]*2,-2)/2)
+        print(gap + 'R:',round(Move_log[-1]['xy'][0]*2,-2)/2)
     elif Move_log[-1]['t'] == 'A':
-        print(gap + 'A:',round(Move_log[-1]['xy'][1][0]*2,-2)/2)
-        print(gap + 'D:',round(Move_log[-1]['xy'][1][1]*2,-2)/2)
+        print(gap + 'A:',round(Move_log[-1]['xy'][1]*2,-2)/2)
+        print(gap + 'D:',round(Move_log[-1]['xy'][2]*2,-2)/2)
     elif Move_log[-1]['t'] == 'D':
-        print(gap + 'A:',round(Move_log[-1]['xy'][1][0]*2,-2)/2)
-        print(gap + 'D:',round(Move_log[-1]['xy'][1][1]*2,-2)/2)
-        print(gap + 'R:',round(Move_log[-1]['xy'][0][0]*2,-2)/2)
+        print(gap + 'A:',round(Move_log[-1]['xy'][1]*2,-2)/2)
+        print(gap + 'D:',round(Move_log[-1]['xy'][2]*2,-2)/2)
+        print(gap + 'R:',round(Move_log[-1]['xy'][0]*2,-2)/2)
 
     print(gap + '   T=  '+ str(round(t,-2)))
 
@@ -183,6 +183,8 @@ def single(i,alpha):
 
 
 def _2D(coords,speeds = ['fast','fast','fast']):
+    if type(speeds) != type([]):
+        speeds = [speeds,speeds,speeds]
     global hodinky, Motors, v
 
     hodinky.resume()
@@ -193,19 +195,21 @@ def _2D(coords,speeds = ['fast','fast','fast']):
     # originalni trvani pohybu
     for i in indexes:
         rych.append( v[ speeds[i] ][i] )
-        times.append( coords[i]/rych[i])
+        times.append( abs(coords[i] - Motors[i].angle())/rych[i])
 
     m = times.index(max(times))
+    # all motors already at their targets -> nothing to do (and avoids dividing by 0)
+    if times[m] == 0:
+        hodinky.pause()
+        return
     # adjusting speeds for all to take the same
     for i in indexes:
         if i == m:
             continue
-        rych[i] = coords[i] / times[m]
+        rych[i] = abs(coords[i] - Motors[i].angle()) / times[m]
 
     # getting rid of the zero value of speed
-    for i in indexes:
-        if rych[i] == 0:
-            indexes.pop(i)
+    indexes = [i for i in range(3) if rych[i] != 0]
 
     # running the motors and creating list of motors which havent yet reached their target
     not_finished = []

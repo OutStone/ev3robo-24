@@ -78,6 +78,8 @@ def angle_rotor(cmd):
 
 
 def _2D(coords,speeds = ['fast','fast','fast']):
+    if type(speeds) != type([]):
+        speeds = [speeds,speeds,speeds]
     global Motors, v
 
     times = []
@@ -86,19 +88,20 @@ def _2D(coords,speeds = ['fast','fast','fast']):
     # originalni trvani pohybu
     for i in indexes:
         rych.append( v[ speeds[i] ][i] )
-        times.append( coords[i]/rych[i])
+        times.append( abs(coords[i] - Motors[i].angle())/rych[i])
 
     m = times.index(max(times))
+    # all motors already at their targets -> nothing to do (and avoids dividing by 0)
+    if times[m] == 0:
+        return
     # adjusting speeds for all to take the same
     for i in indexes:
         if i == m:
             continue
-        rych[i] = coords[i] / times[m]
+        rych[i] = abs(coords[i] - Motors[i].angle()) / times[m]
 
     # getting rid of the zero value of speed
-    for i in indexes:
-        if rych[i] == 0:
-            indexes.pop(i)
+    indexes = [i for i in range(3) if rych[i] != 0]
 
     # running the motors and creating list of motors which havent yet reached their target
     not_finished = []
