@@ -1716,6 +1716,14 @@ $("btnTakeRobot").onclick = () => {
  * chosen = uzivatel kliknul na variantu v tabulce vlevo: ta se stane tim, co jede v celé trase (B.preview),
  * takze simulace, mapa i log jedou vzdy to, co je vybrane. Jinak se upravuje varianta, ktera v bloku zrovna jede.
  */
+/** otocene dilky dvojice bloku podle jeho varianty -> 16 cisel (P.flips), aby zustaly otocene i po vyberu jineho bloku */
+function syncFlipsFromPreview(B) {
+  if (!B || !B.pair) return;
+  const k = B.preview || "std", d = (P.flips || "0".repeat(16)).split("");
+  d[ORDER.indexOf(B.pair[0])] = k === "A" || k === "AD" ? "1" : "0";
+  d[ORDER.indexOf(B.pair[1])] = k === "D" || k === "AD" ? "1" : "0";
+  P.flips = d.join("");
+}
 function selectBlock(b, v, chosen = false) {
   const B = P.blocks[b];
   if (B && B.pair) {
@@ -1723,6 +1731,7 @@ function selectBlock(b, v, chosen = false) {
       if (B.mono === 0 || B.mono === 1) { B.mono = null; toast("Jednobarevný dílek u bloku vypnut: jede přesně to, co vybereš (zapneš ho znovu v záložce Blok)"); }
       const pv = B.preview || "std";
       B.preview = v === "std" ? "std" : (pv === "A" || pv === "D" || pv === "AD" ? pv : "A");
+      syncFlipsFromPreview(B);
     }
     const k = B.preview || "std";
     v = k === "std" ? "std" : "one";
@@ -1890,9 +1899,40 @@ function swapArmsSteps(steps, start) {
   });
   return out;
 }
+/** Obe ramena pojedou totez: z = 1 podle ramene A (D ho kopiruje), z = 2 podle ramene D (A ho kopiruje); rotor beze zmeny */
+function unifyArmsSteps(steps, from) {
+  const comp = compileSteps(steps, edit.b === 0 ? blockStart(P.blocks[edit.b], edit.v === "one" ? "A" : "std") : compiled.route.blocks[edit.b].start);
+  const out = [], u = (v) => (v ? [v[0], v[from], v[from]] : null);
+  steps.forEach((s, i) => {
+    if (s.mode === "curve") {
+      comp.perStep[i].cmds.forEach((cmd, k) => { const a = from === 2 ? cmd.to.a2 : cmd.to.a1;
+        out.push(newStep({ mode: "D", r: cmd.to.r, a1: a, a2: a, v: cmd.vname, split: u(cmd.vsplit), c: k === 0 ? s.c : "" })); });
+      return;
+    }
+    const c = { ...JSON.parse(JSON.stringify(s)), id: nextId++ };
+    if (c.mode !== "raw" && !c.sync) {
+      const a = from === 2 ? c.a2 : c.a1;
+      c.a1 = c.a2 = a;
+      c.split = u(c.split);
+      if (c.pin) c.pin = { pending: true, arm: from };
+      c.h1 = c.h2 = null;
+    }
+    out.push(c);
+  });
+  return out;
+}
 function variantOp(op) {
   const B = P.blocks[edit.b];
   if (!B.pair) return;
+  if (op === "unifyA" || op === "unifyD") {
+    const cur = B.variants[edit.v] || [];
+    if (!cur.length) { toast("Varianta je prázdná", true); return; }
+    pushHistory();
+    B.variants[edit.v] = unifyArmsSteps(cur, op === "unifyD" ? 2 : 1);
+    sel = -1; bindSteps(); refresh(true);
+    toast("Obě ramena jedou totéž podle ramene " + (op === "unifyD" ? "D" : "A") + " v téhle variantě (zpět: Ctrl+Z)");
+    return;
+  }
   const std = B.variants.std || [], one = B.variants.one || [];
   if (op.endsWith("Swap") || op === "armsHere") {      // kopie / zmena s prohozenymi rameny
     const startOf = (v) => (edit.b === 0 ? blockStart(B, v === "one" ? "A" : "std") : compiled.route.blocks[edit.b].start);
@@ -1929,9 +1969,11 @@ $("btnVarToStd").onclick = () => variantOp("toStd");
 $("btnVarToOneSwap").onclick = () => variantOp("toOneSwap");
 $("btnVarToStdSwap").onclick = () => variantOp("toStdSwap");
 $("btnVarArmsHere").onclick = () => variantOp("armsHere");
+$("btnVarUnifyA").onclick = () => variantOp("unifyA");
+$("btnVarUnifyD").onclick = () => variantOp("unifyD");
 document.querySelectorAll("#bPreview button").forEach((b) => b.onclick = () => {
   const B = P.blocks[edit.b]; if (!B.pair) return;
-  pushHistory(); B.preview = b.dataset.pv; selectBlock(edit.b);    // upravuje se varianta, ktera ted jede
+  pushHistory(); B.preview = b.dataset.pv; syncFlipsFromPreview(B); selectBlock(edit.b);    // upravuje se varianta, ktera ted jede
 });
 $("btnJunctionSel").onclick = () => {
   const st = sel >= 0 ? compiled.states[sel] : compiled.editRes.comp.end;
