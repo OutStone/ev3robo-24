@@ -1969,8 +1969,12 @@ const VAR_NAME = { std: "standard", one: "jeden otočený", both: "oba otočené
 function variantOpGeneric() {
   const B = P.blocks[edit.b];
   if (!B.pair) return;
-  const from = $("vopFrom").value, to = $("vopTo").value, mode = $("vopMode").value, arms = $("vopArms").value;
-  if (from === to) { toast("Vyber dvě různé varianty", true); return; }
+  const from = $("vopFrom").value, to = $("vopTo").value;
+  const mode = $("vopSwap").checked ? "swap" : "copy", arms = $("vopArms").checked ? "swap" : "none";
+  if (from === to) {                                     // stejna varianta: jen prohodit ramena v ni
+    if (arms === "swap") variantOp("armsHere"); else toast("Vyber dvě různé varianty (nebo zaškrtni prohození ramen)", true);
+    return;
+  }
   const tr = (v) => {                                    // kroky varianty v po zvolene uprave ramen (vzdy kopie s novymi id)
     const src = B.variants[v] || [], st = varStart(B, v);
     if (arms === "swap") return swapArmsSteps(src, st);
@@ -1994,7 +1998,6 @@ function variantOpGeneric() {
         + (edit.b === 0 && B.startOne ? ". Start pro otočený dílek zůstal, zkontroluj ho" : ""));
 }
 $("btnVarOp").onclick = variantOpGeneric;
-$("btnVarArmsHere").onclick = () => variantOp("armsHere");
 $("btnVarUnifyA").onclick = () => variantOp("unifyA");
 $("btnVarUnifyD").onclick = () => variantOp("unifyD");
 document.querySelectorAll("#bPreview button").forEach((b) => b.onclick = () => {

@@ -216,12 +216,11 @@
           <label class="f">Z<select id="vopFrom"><option value="std">standard</option><option value="one">jeden otočený</option><option value="both">oba otočené</option></select></label>
           <label class="f">Do<select id="vopTo"><option value="one">jeden otočený</option><option value="std">standard</option><option value="both">oba otočené</option></select></label>
         </div>
-        <label class="f">Jak<select id="vopMode"><option value="copy">zkopírovat (cíl se přepíše)</option><option value="swap">prohodit obě varianty mezi sebou</option></select></label>
-        <label class="f">Ramena<select id="vopArms"><option value="none">beze změny</option><option value="swap">prohodit A ⇄ D</option><option value="A">obě podle A (D = A)</option><option value="D">obě podle D (A = D)</option></select></label>
+        <label class="check"><input type="checkbox" id="vopSwap"> vyměnit (obě varianty si kroky prohodí, místo aby cíl přepsal)</label>
+        <label class="check"><input type="checkbox" id="vopArms"> prohodit ramena A ⇄ D</label>
         <div class="row"><button class="btn small" id="btnVarOp">Provést</button></div>
-        <div class="hint">S prohozenými rameny: A pojede to, co jelo D (rotor stejný). „Obě podle A / D“: jedno rameno zkopíruje druhé. Ramena se upravují vždy u kopírované varianty (u prohození u obou). Zpět: Ctrl+Z.</div>
+        <div class="hint">Bez zaškrtnutí se cíl přepíše kopií zdroje. Prohozená ramena: A pojede to, co jelo D (rotor stejný), u výměny se prohodí v obou variantách. Stejná varianta v Z i Do + ramena = prohodí ramena jen v ní. Zpět: Ctrl+Z.</div>
         <div class="row">
-          <button class="btn small" id="btnVarArmsHere">Prohodit A ⇄ D v téhle variantě</button>
           <button class="btn small" id="btnVarUnifyA" title="Obě ramena pojedou to, co teď jede rameno A (D ho zkopíruje). Hodí se pro dílek, který se u obou ramen otáčí stejně">Obě ramena podle A</button>
           <button class="btn small" id="btnVarUnifyD" title="Obě ramena pojedou to, co teď jede rameno D (A ho zkopíruje)">Obě ramena podle D</button>
         </div>
