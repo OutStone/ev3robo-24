@@ -211,19 +211,16 @@
       <div class="group" id="bVarGroup">
         <h3>Varianty</h3>
         <div class="note">Blok s dvojicí dílků má tři typy: <b>a) žádný otočený</b> (standard), <b>b) jeden otočený</b> (kreslíš pro otočený dílek u ramene A, pro dílek u ramene D si planner prohodí ramena) a <b>c) oba otočené</b>. Když necháš „oba otočené“ prázdné, pojede „jeden otočený“ a rameno D zopakuje rameno A. Blok bez dvojice má jen jeden pevný typ. Typ přepneš v seznamu bloků.</div>
-        <div class="row">
-          <button class="btn small" id="btnVarOneToBoth" title="Kopie „jeden otočený“, rameno D dělá to co A">Jeden otočený → oba (D = A)</button>
-          <button class="btn small" id="btnVarStdToBoth">Standard → oba</button>
+        <div class="note"><b>Kopírovat / prohodit varianty</b> (všechny tři: standard, jeden otočený, oba otočené)</div>
+        <div class="grid2">
+          <label class="f">Z<select id="vopFrom"><option value="std">standard</option><option value="one">jeden otočený</option><option value="both">oba otočené</option></select></label>
+          <label class="f">Do<select id="vopTo"><option value="one">jeden otočený</option><option value="std">standard</option><option value="both">oba otočené</option></select></label>
         </div>
+        <label class="f">Jak<select id="vopMode"><option value="copy">zkopírovat (cíl se přepíše)</option><option value="swap">prohodit obě varianty mezi sebou</option></select></label>
+        <label class="f">Ramena<select id="vopArms"><option value="none">beze změny</option><option value="swap">prohodit A ⇄ D</option><option value="A">obě podle A (D = A)</option><option value="D">obě podle D (A = D)</option></select></label>
+        <div class="row"><button class="btn small" id="btnVarOp">Provést</button></div>
+        <div class="hint">S prohozenými rameny: A pojede to, co jelo D (rotor stejný). „Obě podle A / D“: jedno rameno zkopíruje druhé. Ramena se upravují vždy u kopírované varianty (u prohození u obou). Zpět: Ctrl+Z.</div>
         <div class="row">
-          <button class="btn small" id="btnVarSwap" title="Prohodí celé kroky standardu a „jeden otočený“">Prohodit standard ⇄ jeden otočený</button>
-          <button class="btn small" id="btnVarToOne">Standard → jeden otočený</button>
-          <button class="btn small" id="btnVarToStd">Jeden otočený → standard</button>
-        </div>
-        <div class="hint">S prohozenými rameny: A pojede to, co jelo D (rotor stejný). Hodí se, když v otočeném jede A to, co ve standardu D.</div>
-        <div class="row">
-          <button class="btn small" id="btnVarToOneSwap">Standard → jeden otočený, ramena A ⇄ D</button>
-          <button class="btn small" id="btnVarToStdSwap">Jeden otočený → standard, ramena A ⇄ D</button>
           <button class="btn small" id="btnVarArmsHere">Prohodit A ⇄ D v téhle variantě</button>
           <button class="btn small" id="btnVarUnifyA" title="Obě ramena pojedou to, co teď jede rameno A (D ho zkopíruje). Hodí se pro dílek, který se u obou ramen otáčí stejně">Obě ramena podle A</button>
           <button class="btn small" id="btnVarUnifyD" title="Obě ramena pojedou to, co teď jede rameno D (A ho zkopíruje)">Obě ramena podle D</button>

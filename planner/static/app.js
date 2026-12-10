@@ -1920,8 +1920,8 @@ function swapArmsSteps(steps, start) {
   return out;
 }
 /** Obe ramena pojedou totez: z = 1 podle ramene A (D ho kopiruje), z = 2 podle ramene D (A ho kopiruje); rotor beze zmeny */
-function unifyArmsSteps(steps, from) {
-  const comp = compileSteps(steps, edit.b === 0 ? blockStart(P.blocks[edit.b], editKey(edit.v)) : compiled.route.blocks[edit.b].start);
+function unifyArmsSteps(steps, from, start) {
+  const comp = compileSteps(steps, start || (edit.b === 0 ? blockStart(P.blocks[edit.b], editKey(edit.v)) : compiled.route.blocks[edit.b].start));
   const out = [], u = (v) => (v ? [v[0], v[from], v[from]] : null);
   steps.forEach((s, i) => {
     if (s.mode === "curve") {
@@ -1953,58 +1953,50 @@ function variantOp(op) {
     toast("Obě ramena jedou totéž podle ramene " + (op === "unifyD" ? "D" : "A") + " v téhle variantě (zpět: Ctrl+Z)");
     return;
   }
-  const std = B.variants.std || [], one = B.variants.one || [];
-  if (op.endsWith("Swap") || op === "armsHere") {      // kopie / zmena s prohozenymi rameny
-    const startOf = (v) => (edit.b === 0 ? blockStart(B, editKey(v)) : compiled.route.blocks[edit.b].start);
-    const from = op === "toStdSwap" ? "one" : op === "toOneSwap" ? "std" : edit.v;
-    const to = op === "toStdSwap" ? "std" : op === "toOneSwap" ? "one" : edit.v;
-    const src = B.variants[from] || [];
-    if (!src.length) { toast("Zdrojová varianta je prázdná", true); return; }
-    if (to !== from && (B.variants[to] || []).length && !confirm("Přepsat " + (to === "one" ? "otočený A" : "standard") + " kopií s prohozenými rameny?")) return;
+  if (op === "armsHere") {                             // ramena A <-> D prohodit v upravovane variante
+    const src = B.variants[edit.v] || [];
+    if (!src.length) { toast("Varianta je prázdná", true); return; }
     pushHistory();
-    B.variants[to] = swapArmsSteps(src, startOf(from));
-    sel = -1;
-    bindSteps(); refresh(true);
-    toast((to === from ? "Ramena A ⇄ D prohozena v této variantě" : "Zkopírováno s prohozenými rameny A ⇄ D") + ". Zkontroluj navazovací bod, musí mít A i D stejné");
-    return;
+    B.variants[edit.v] = swapArmsSteps(src, varStart(B, edit.v));
+    sel = -1; bindSteps(); refresh(true);
+    toast("Ramena A ⇄ D prohozena v této variantě. Zkontroluj navazovací bod, musí mít A i D stejné");
   }
-  const clone = (a) => a.map((s) => ({ ...JSON.parse(JSON.stringify(s)), id: nextId++ }));
-  if (op === "oneToBoth" || op === "stdToBoth") {     // typ c) z jednoho otoceneho (D = A) nebo ze standardu
-    const src = op === "oneToBoth" ? one : std;
-    if (!src.length) { toast(op === "oneToBoth" ? "„Jeden otočený“ je prázdný" : "Standard je prázdný", true); return; }
-    if ((B.variants.both || []).length && !confirm("Přepsat „oba otočené“?")) return;
-    pushHistory();
-    B.variants.both = clone(src).map((s) => (op !== "oneToBoth" || s.mode === "raw" ? s
-      : { ...s, a2: s.a1, split: s.split ? [s.split[0], s.split[1], s.split[1]] : s.split, pin: s.pin ? { pending: true, arm: 1 } : null }));
-    B.preview = "AD"; edit.v = "both"; sel = -1;
-    bindSteps(); refresh(true);
-    toast(op === "oneToBoth" ? "„Oba otočené“ = kopie „jeden otočený“, rameno D dělá to co A. Teď ho můžeš upravit." : "Standard zkopírován do „oba otočené“");
-    return;
-  }
-  if (op === "swap" && !std.length && !one.length) { toast("Obě varianty jsou prázdné", true); return; }
-  if (op === "toOne" && !std.length) { toast("Standard je prázdný", true); return; }
-  if (op === "toStd" && !one.length) { toast("Otočený A je prázdný", true); return; }
-  if (op !== "swap" && (op === "toOne" ? one : std).length &&
-      !confirm(op === "toOne" ? "Přepsat otočený A kopií standardu?" : "Přepsat standard kopií otočeného A?")) return;
-  pushHistory();
-  if (op === "swap") { B.variants.std = one; B.variants.one = std; }
-  else if (op === "toOne") B.variants.one = clone(std);
-  else B.variants.std = clone(one);
-  sel = -1;
-  bindSteps(); refresh(true);
-  const notes = { swap: "Standard a otočený A prohozeny", toOne: "Standard zkopírován do otočeného A", toStd: "Otočený A zkopírován do standardu" };
-  toast(notes[op] + (edit.b === 0 && B.startOne ? ". Start pro otočený dílek zůstal, zkontroluj ho" : ""));
 }
-$("btnVarSwap").onclick = () => variantOp("swap");
-$("btnVarToOne").onclick = () => variantOp("toOne");
-$("btnVarToStd").onclick = () => variantOp("toStd");
-$("btnVarToOneSwap").onclick = () => variantOp("toOneSwap");
-$("btnVarToStdSwap").onclick = () => variantOp("toStdSwap");
+/** start varianty v (pro prevod kroku) */
+function varStart(B, v) { return edit.b === 0 ? blockStart(B, editKey(v)) : compiled.route.blocks[edit.b].start; }
+const VAR_NAME = { std: "standard", one: "jeden otočený", both: "oba otočené" };
+/** kopirovat / prohodit libovolne dve ze tri variant, volitelne s prohozenymi nebo sjednocenymi rameny */
+function variantOpGeneric() {
+  const B = P.blocks[edit.b];
+  if (!B.pair) return;
+  const from = $("vopFrom").value, to = $("vopTo").value, mode = $("vopMode").value, arms = $("vopArms").value;
+  if (from === to) { toast("Vyber dvě různé varianty", true); return; }
+  const tr = (v) => {                                    // kroky varianty v po zvolene uprave ramen (vzdy kopie s novymi id)
+    const src = B.variants[v] || [], st = varStart(B, v);
+    if (arms === "swap") return swapArmsSteps(src, st);
+    if (arms === "A" || arms === "D") return unifyArmsSteps(src, arms === "D" ? 2 : 1, st);
+    return src.map((s) => ({ ...JSON.parse(JSON.stringify(s)), id: nextId++ }));
+  };
+  if (mode === "swap") {
+    if (!(B.variants[from] || []).length && !(B.variants[to] || []).length) { toast("Obě varianty jsou prázdné", true); return; }
+    pushHistory();
+    const a = tr(from), b = tr(to);
+    B.variants[from] = b; B.variants[to] = a;
+  } else {
+    if (!(B.variants[from] || []).length) { toast("Zdrojová varianta „" + VAR_NAME[from] + "“ je prázdná", true); return; }
+    if ((B.variants[to] || []).length && !confirm("Přepsat „" + VAR_NAME[to] + "“ kopií varianty „" + VAR_NAME[from] + "“?")) return;
+    pushHistory();
+    B.variants[to] = tr(from);
+  }
+  sel = -1; bindSteps(); refresh(true);
+  toast((mode === "swap" ? "Prohozeno: " : "Zkopírováno: ") + VAR_NAME[from] + (mode === "swap" ? " ⇄ " : " → ") + VAR_NAME[to]
+        + (arms === "swap" ? ", ramena A ⇄ D" : arms === "A" ? ", obě ramena podle A" : arms === "D" ? ", obě ramena podle D" : "")
+        + (edit.b === 0 && B.startOne ? ". Start pro otočený dílek zůstal, zkontroluj ho" : ""));
+}
+$("btnVarOp").onclick = variantOpGeneric;
 $("btnVarArmsHere").onclick = () => variantOp("armsHere");
 $("btnVarUnifyA").onclick = () => variantOp("unifyA");
 $("btnVarUnifyD").onclick = () => variantOp("unifyD");
-$("btnVarOneToBoth").onclick = () => variantOp("oneToBoth");
-$("btnVarStdToBoth").onclick = () => variantOp("stdToBoth");
 document.querySelectorAll("#bPreview button").forEach((b) => b.onclick = () => {
   const B = P.blocks[edit.b]; if (!B.pair) return;
   pushHistory(); B.preview = b.dataset.pv; syncFlipsFromPreview(B); selectBlock(edit.b);    // upravuje se varianta, ktera ted jede
