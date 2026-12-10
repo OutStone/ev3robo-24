@@ -12,12 +12,14 @@
  *   curve  Bezierova krivka v cm, rozsekana na kratke D prikazy
  *   raw    neznamy prikaz z importu (napr. S) - projde do exportu beze zmeny
  *
- * Trasa se sklada z BLOKU. Blok = jedna protejsi dvojice dilku (dilek pro rameno A + protejsi pro D).
- * Kazdy blok konci na navazovacim bodu, takze varianty jdou libovolne prohazovat:
- *   std   nikdo neotoceny            - kresli se
- *   one   otoceny dilek na rameni A  - kresli se ("otoceny A")
- *   D     otoceny dilek na rameni D  - = "one" s prohozenymi rameny A <-> D (stejny rotor, symetrie)
- *   AD    oba otocene                - = "one", kde rameno D dela presne to co A (a2 = a1)
+ * Trasa se sklada z BLOKU. Blok s dvojici dilku (dilek pro rameno A + protejsi pro D) ma tri typy,
+ * blok bez dvojice (spolecny) jen jeden pevny (std). Kazdy blok konci na navazovacim bodu, takze
+ * varianty jdou libovolne prohazovat. Kreslene varianty (B.variants):
+ *   std   a) neni otoceny zadny z dvojice
+ *   one   b) otoceny je prave jeden (kresli se pro dilek u ramene A, "otoceny A";
+ *            otoceny D = stejne kroky s prohozenymi rameny A <-> D)
+ *   both  c) otocene jsou oba (kdyz je prazdna, dopocita se z "one": rameno D dela to co A)
+ * Klice pri jizde / exportu: std, A, D (= typ b), AD (= typ c).
  */
 "use strict";
 
@@ -52,6 +54,12 @@ for (const b of BRICKS) {
 // poradi 16 cisel z graphics.py (select_bricks): T1-T4, R1-R4, B4-B1, L4-L1
 const ORDER = ["T1", "T2", "T3", "T4", "R1", "R2", "R3", "R4", "B4", "B3", "B2", "B1", "L4", "L3", "L2", "L1"];
 const VARIANT_NAME = { std: "standard", A: "otočený A", D: "otočený D", AD: "oba otočené" };
+// kreslene varianty bloku: typ a) zadny otoceny, b) jeden otoceny, c) oba otocene
+const EDIT_VARS = ["std", "one", "both"];
+const EDIT_NAME = { std: "žádný otočený", one: "jeden otočený", both: "oba otočené" };
+const editKey = (v) => (v === "one" ? "A" : v === "both" ? "AD" : "std");      // varianta -> klic jizdy
+const keyBase = (k) => (k === "std" ? "std" : k === "AD" ? "both" : "one");    // klic jizdy -> varianta
+const normV = (v) => (EDIT_VARS.includes(v) ? v : "std");
 
 // ================================================================ fyzika dilku (domino_sim.js, v2)
 // Souradnice simulace: mm od osy rotoru, x doprava, y nahoru, uhly proti hodinkam od +x.
@@ -68,7 +76,7 @@ const simUI = { layout: "A", slots: true, show: true, result: null, frame: 0, pl
 const MODE_TAG = { D: "2D", RA: "R›A", AR: "A›R", R: "R", A: "A", curve: "křivka", raw: "?" };
 
 // ================================================================ stav aplikace
-let CONST = { v: { ultra: [900, 500], fast: [700, 300], quick: [500, 200], slow: [250, 50] },
+let CONST = { v: { max: [1000, 1000], ultra: [900, 500], fast: [700, 300], quick: [500, 200], slow: [250, 50] },
               rot_m: 10400, arm_m: 1002 / 60, safety_delay: 100, game_ms: 90000 };
 let SERVER = false;
 let REPO_FILES = [];          // .py soubory v repu (kvuli hledani MAPA_X_blocks.py)
@@ -86,7 +94,7 @@ let activeArm = 1;            // ktere rameno ovlada klik a pole x/y: 1 = motor 
 const edit = { b: 0, v: "std" };   // upravovany blok a varianta (std / one)
 let exportKind = "flat";      // flat = Move_log cele trasy, blocks = BLOCKS pro run_blocks.py
 const robot = { connected: false, state: null, s: null, timer: null, playing: false, abort: false,
-                follow: false, speed: "quick", waitEnter: null };
+                follow: false, speed: "quick", waitEnter: null, maxSpeed: false };
 
 /**
  * Vychozi kalibrace (zmereno tymem 29. 11. + fit z videa):
@@ -111,7 +119,7 @@ function defaultProject() {
 let nextId = 1;
 function newBlock(o) {
   return Object.assign({ id: nextId++, name: "Blok", pair: null, mono: null, junction: null, jPin: null, jmode: "D", jv: "fast",
-                         preview: "std", startOne: null, variants: { std: [], one: [] } }, o);
+                         preview: "std", startOne: null, variants: { std: [], one: [], both: [] } }, o);
 }
 /**
  * Start jizdy pro variantu prvniho bloku. Pri otocenem dilku muze robot startovat jinde
@@ -129,8 +137,8 @@ function bindSteps() {
   if (!P.blocks.length) P.blocks.push(newBlock({ name: "Blok 1" }));
   edit.b = Math.max(0, Math.min(edit.b, P.blocks.length - 1));
   const B = P.blocks[edit.b];
-  if (!B.pair) edit.v = "std";
-  if (!B.variants[edit.v]) B.variants[edit.v] = [];
+  edit.v = B.pair ? normV(edit.v) : "std";
+  for (const v of EDIT_VARS) if (!B.variants[v]) B.variants[v] = [];
   P.steps = B.variants[edit.v];
 }
 function newStep(o) {
@@ -254,7 +262,8 @@ function resolveJunctions() {
     if (std.length) {
       B.junction = { r: round(end.r), a1: round(end.a1), a2: round(end.a2) };
       B.jPin = null;
-      syncOneEnd(B, bi === 0 ? blockStart(B, "A") : st);
+      syncOneEnd(B, bi === 0 ? blockStart(B, "A") : st, "one");
+      syncOneEnd(B, bi === 0 ? blockStart(B, "AD") : st, "both");
     } else { B.junction = null; B.jPin = null; }
     st = B.junction ? { ...B.junction, ...slacksAfter(end, B.junction) } : end;
   });
@@ -278,9 +287,9 @@ function migrateJunctions() {
   });
   P.jauto = 1;
 }
-/** posledni krok otoceneho A = kopie posledniho kroku standardu (dojezd na navazovaci bod) */
-function syncOneEnd(B, start) {
-  const one = B.variants.one || [], std = B.variants.std, J = B.junction;
+/** posledni krok varianty "jeden otoceny" / "oba otocene" = kopie posledniho kroku standardu (dojezd na navazovaci bod) */
+function syncOneEnd(B, start, v = "one") {
+  const one = B.variants[v] || [], std = B.variants.std, J = B.junction;
   one.forEach((s, i) => { if (s.sync && i < one.length - 1) delete s.sync; });   // uz neni posledni
   if (!one.length || !J) return;
   const ls = std[std.length - 1], last = one[one.length - 1];
@@ -326,8 +335,10 @@ function syncV(from, to, V) {
   const d = [to.r - from.r, to.a1 - from.a1, to.a2 - from.a2].map(Math.abs);
   const T = Math.max(...d.map((x, i) => (V[i] > 0 ? x / V[i] : 0)));
   if (!(T > 0)) return [...V];
-  return d.map((x, i) => (x < 0.5 ? V[i] : x / T));
+  // pod ~1 deg/s kostka rychlost zaokrouhli na 0 a motor odmitne ("Invalid argument"), tak aspon MIN_V
+  return d.map((x, i) => (x < 0.5 ? V[i] : Math.min(V[i], Math.max(MIN_V, x / T))));
 }
+const MIN_V = 5;
 /** simulace jednoho prikazu: drahy cepu obou ramen, cas a vule na konci (t = "D" -> plynuly 2D) */
 function simulate(from, to, V, t) {
   if (t === "D") V = syncV(from, to, V);
@@ -468,10 +479,14 @@ const sameState = (a, b) => Math.abs(a.r - b.r) < 1 && Math.abs(a.a1 - b.a1) < 1
  */
 function blockCmds(B, key, start) {
   const C = P.calib, warn = [];
-  let base = key === "std" ? "std" : "one";
+  let base = keyBase(key), derived = false;
+  if (base === "both" && !(B.variants.both || []).length) {
+    base = "one"; derived = true;                // "oba" nenakreslene: z "jeden otoceny", D zopakuje A
+  }
   if (base === "one" && !(B.variants.one || []).length) {
-    warn.push("varianta pro otočený dílek je prázdná, jede standard");
-    base = "std";
+    warn.push(key === "AD" ? "varianty „oba otočené“ i „jeden otočený“ jsou prázdné, jede standard"
+                           : "varianta „jeden otočený“ je prázdná, jede standard");
+    base = "std"; derived = false;
   }
   const comp = compileSteps(B.variants[base] || [], start);
   let cmds = comp.cmds.map((c) => ({ ...c, to: { ...c.to }, V: [...c.V], vsplit: c.vsplit ? [...c.vsplit] : null }));
@@ -483,7 +498,7 @@ function blockCmds(B, key, start) {
       if (c.vsplit) c.vsplit = [c.vsplit[0], c.vsplit[2], c.vsplit[1]];
     }
   }
-  if (base === "one" && key === "AD") {         // oba otocene: rameno D kopiruje rameno A
+  if (base === "one" && key === "AD" && derived) {   // oba otocene dopocitane: rameno D kopiruje rameno A
     for (const c of cmds) {
       if (c.raw) continue;
       c.to = { ...c.to, a2: c.to.a1 };
@@ -559,7 +574,7 @@ function compileRoute() {
 function compile() {
   resolveJunctions();                                 // navazovaci body pripnute k mape -> stupne motoru
   const route = compileRoute();
-  const B = P.blocks[edit.b], key = edit.v === "one" ? "A" : "std";
+  const B = P.blocks[edit.b], key = editKey(edit.v);
   const start = edit.b === 0 ? blockStart(B, key) : route.blocks[edit.b].start;
   const out = compileSteps(P.steps, start);
   out.route = route;
@@ -925,7 +940,7 @@ function renderMap() {
   }
 
   // body: start bloku + cil kazdeho kroku pro obe ramena
-  const s0 = compiled.editStart, dragStart = edit.b === 0 && edit.v === "one" && P.blocks[0].pair;
+  const s0 = compiled.editStart, dragStart = edit.b === 0 && edit.v !== "std" && P.blocks[0].pair;
   const dragStart0 = edit.b === 0 && !dragStart;        // start cele trasy: tahnout = smer / vysunuti na startu
   for (const arm of show2 ? [2, 1] : [1]) {
     const q = tip(s0, arm);
@@ -973,7 +988,7 @@ function renderMap() {
  */
 function editedFlipped() {
   const B = P.blocks[edit.b];
-  return B && B.pair && edit.v === "one" ? [B.pair[0]] : [];
+  return !B || !B.pair ? [] : edit.v === "one" ? [B.pair[0]] : edit.v === "both" ? [...B.pair] : [];
 }
 function pieceSVG(x, y, a, front, back, cls) {
   const q = mm(x, y), L = 4.8, W = 1.6;
@@ -1030,7 +1045,7 @@ function renderBlocks() {
     const rb = compiled.route.blocks[bi], on = bi === edit.b;
     const warn = rb.warn.length ? `<span class="w">${esc(rb.warn[0])}</span>` : "";
     const chips = B.pair
-      ? ["std", "one"].map((v) => `<button class="vchip" data-b="${bi}" data-v="${v}" aria-pressed="${on && edit.v === v}">${v === "std" ? "standard" : "otočený A"}${v === "one" && !(B.variants.one || []).length ? " (prázdný)" : ""}</button>`).join("")
+      ? EDIT_VARS.map((v) => `<button class="vchip" data-b="${bi}" data-v="${v}" aria-pressed="${on && edit.v === v}">${EDIT_NAME[v]}${v !== "std" && !(B.variants[v] || []).length ? (v === "both" && (B.variants.one || []).length ? " (z jednoho)" : " (prázdný)") : ""}</button>`).join("")
         + `<span class="pv" title="Která varianta jede v mapě a v Move_log">jede: ${VARIANT_NAME[rb.key]}</span>`
       : `<span class="pv">společný blok, bez variant</span>`;
     const shown = viewSet.size && blockShown(bi) ? " shown" : viewSet.size ? " hidden-map" : "";
@@ -1042,7 +1057,7 @@ function renderBlocks() {
   if (viewSet.size) h.push(`<li class="hint view-all">V mapě jen zaškrtnuté bloky. <button class="btn small" id="btnViewAll">Ukázat vše</button></li>`);
   $("blocks").innerHTML = h.join("");
   const B = P.blocks[edit.b];
-  $("stepsTitle").textContent = "Celá trasa, upravuješ " + B.name + (B.pair ? (edit.v === "one" ? ", otočený A" : ", standard") : "");
+  $("stepsTitle").textContent = "Celá trasa, upravuješ " + B.name + (B.pair ? ", " + EDIT_NAME[edit.v] : "");
 }
 /**
  * Seznam kroku = cela trasa po blocich, obarvena podle bloku. Upravovany blok (a varianta) jsou
@@ -1064,8 +1079,8 @@ function renderList() {
   };
   P.blocks.forEach((B, bi) => {
     const rb = compiled.route.blocks[bi], cur = bi === edit.b;
-    const v = cur ? edit.v : (rb.base === "one" ? "one" : "std");
-    h.push(`<li class="step-head${cur ? " cur" : ""}" data-b="${bi}" data-v="${v}" style="--bc:${blockColor(bi)}">${bi + 1}. ${esc(B.name)}${B.pair ? (v === "one" ? ", otočený A" : ", standard") : ""}</li>`);
+    const v = cur ? edit.v : normV(rb.base);
+    h.push(`<li class="step-head${cur ? " cur" : ""}" data-b="${bi}" data-v="${v}" style="--bc:${blockColor(bi)}">${bi + 1}. ${esc(B.name)}${B.pair ? ", " + EDIT_NAME[v] : ""}</li>`);
     if (bi === 0) {                       // bod 0 = start (nulova poloha motoru), posouva se nastrojem Start
       const s0 = rb.start;
       h.push(`<li class="step zero" data-zero="1" style="--bc:${blockColor(0)}" title="Start = nulová poloha motorů. Klikni a pak klikni / táhni v mapě (nástroj Start, klávesa S)">
@@ -1075,7 +1090,7 @@ function renderList() {
     }
     if (cur) {
       if (!P.steps.length) {
-        h.push(`<li class="empty">${edit.v === "one" ? "Varianta pro otočený dílek na rameni A je prázdná, robot by jel standard." : "Blok je prázdný."} Přidej bod kliknutím do hřiště (nástroj <b>Přidat bod</b>), nebo načti log v záložce <b>Log</b>.</li>`);
+        h.push(`<li class="empty">${edit.v === "one" ? "Varianta „jeden otočený“ je prázdná, robot by jel standard." : edit.v === "both" ? "Varianta „oba otočené“ je prázdná, robot pojede „jeden otočený“ a rameno D zopakuje rameno A (Blok → Jeden otočený → oba)." : "Blok je prázdný."} Přidej bod kliknutím do hřiště (nástroj <b>Přidat bod</b>), nebo načti log v záložce <b>Log</b>.</li>`);
       }
       P.steps.forEach((s, i) => h.push(stepLi(s, i, compiled.states[i], compiled.perStep[i], bi, v, i === sel)));
     } else {
@@ -1282,7 +1297,7 @@ function select(i) {
 function setTarget(i, t, { push = true } = {}) {
   const s = P.steps[i];
   if (!s || s.mode === "raw") return;
-  if (s.sync) { toast("Poslední bod otočeného A je kopie konce standardu, upravuj poslední bod standardu", true); return; }
+  if (s.sync) { toast("Poslední bod otočené varianty je kopie konce standardu, upravuj poslední bod standardu", true); return; }
   if (push) pushHistory();
   // posledni bod standardu, ktery lezi na navazovacim bodu, ho tahne s sebou
   const B = P.blocks[edit.b];
@@ -1387,7 +1402,7 @@ svg.addEventListener("pointerdown", (ev) => {
   if (kind === "pt") {
     const i = +t.dataset.i;
     if (i !== sel) select(i);
-    if (P.steps[i].sync) { toast("Poslední bod otočeného A je kopie konce standardu, upravuj poslední bod standardu"); return; }
+    if (P.steps[i].sync) { toast("Poslední bod otočené varianty je kopie konce standardu, upravuj poslední bod standardu"); return; }
     if (P.steps[i].mode !== "raw") { drag = { kind: "pt", i, arm: +t.dataset.arm || 1, moved: false, start: snapshot() }; svg.setPointerCapture(ev.pointerId); }
     return;
   }
@@ -1610,7 +1625,7 @@ function del() {
   pushHistory();
   P.steps.splice(sel, 1);
   // prazdny blok: smazat i navazovaci bod, jinak by v mape zustal bod, ktery nejde vybrat ani smazat
-  const empty = !B.variants.std.length && !(B.variants.one || []).length;
+  const empty = EDIT_VARS.every((v) => !(B.variants[v] || []).length);
   if (empty && B.junction) { B.junction = null; B.jPin = null; toast("Blok je prázdný, smazal jsem i jeho navazovací bod"); }
   sel = Math.min(sel, P.steps.length - 1); refresh(true);
 }
@@ -1636,7 +1651,7 @@ $("btnPinAll").onclick = () => {
   P.blocks.forEach((B, bi) => {
     const start = bi === 0 ? startState() : compiled.route.blocks[bi].start;
     blockCmds(B, "std", start);
-    if (B.pair) blockCmds(B, "A", bi === 0 ? blockStart(B, "A") : start);
+    if (B.pair) for (const k of ["A", "AD"]) blockCmds(B, k, bi === 0 ? blockStart(B, k) : start);
   });
   refresh(true);
   toast(n ? `Připnuto k mapě: ${n} bodů` : "Všechny body už jsou připnuté k mapě");
@@ -1722,10 +1737,9 @@ function selectBlock(b, v, chosen = false) {
     if (chosen && v) {
       if (B.mono === 0 || B.mono === 1) { B.mono = null; toast("Jednobarevný dílek u bloku vypnut: jede přesně to, co vybereš (zapneš ho znovu v záložce Blok)"); }
       const pv = B.preview || "std";
-      B.preview = v === "std" ? "std" : (pv === "A" || pv === "D" || pv === "AD" ? pv : "A");
+      B.preview = v === "std" ? "std" : v === "both" ? "AD" : (pv === "A" || pv === "D" ? pv : "A");
     }
-    const k = B.preview || "std";
-    v = k === "std" ? "std" : "one";
+    v = keyBase(B.preview || "std");          // std -> std, A / D -> one, AD -> both
   } else v = "std";
   edit.b = b; edit.v = v;
   bindSteps();
@@ -1785,7 +1799,7 @@ function splitBlockAt() {
   pushHistory();
   viewSet.clear();
   const tail = std.splice(sel + 1);
-  const nb = newBlock({ name: "Blok " + (P.blocks.length + 1), variants: { std: tail, one: [] },
+  const nb = newBlock({ name: "Blok " + (P.blocks.length + 1), variants: { std: tail, one: [], both: [] },
                         junction: B.junction, jPin: B.jPin, jmode: B.jmode, jv: B.jv });
   const a = round(st.a1);                 // A i D stejne, jinak prohozene varianty nenavazou
   B.junction = { r: round(st.r), a1: a, a2: a };
@@ -1793,7 +1807,7 @@ function splitBlockAt() {
   P.blocks.splice(edit.b + 1, 0, nb);
   const notes = [`Rozděleno: ${std.length} + ${tail.length} bodů, navazovací bod v místě rozdělení`];
   if (st.a1 !== st.a2) notes.push(`A a D se tam liší, navazovací bod má obě ramena na ${a} (přidá se dojezd)`);
-  if ((B.variants.one || []).length) notes.push("otočený A zůstal v prvním bloku, musí dojet na stejný navazovací bod");
+  if ((B.variants.one || []).length || (B.variants.both || []).length) notes.push("varianty s otočenými dílky zůstaly v prvním bloku, musí dojet na stejný navazovací bod");
   toast(notes.join(". "));
   selectBlock(edit.b + 1, "std");
 }
@@ -1813,15 +1827,21 @@ function mergeBlocks(i) {
   const pair = A.pair || B.pair;
   const one = (X) => ((X.variants.one || []).length ? X.variants.one : X.variants.std);
   const hasOne = (X) => !!X.pair && (X.variants.one || []).length > 0;
+  const hasBoth = (X) => !!X.pair && (X.variants.both || []).length > 0;
+  // "oba": vlastni kroky, jinak "jeden otoceny" s ramenem D jako A (jako pri jizde), jinak standard
+  const both = (X) => (hasBoth(X) ? X.variants.both
+    : (X.variants.one || []).length ? X.variants.one.map((s) => (s.mode === "raw" ? s : { ...s, a2: s.a1, split: s.split ? [s.split[0], s.split[1], s.split[1]] : s.split }))
+    : X.variants.std);
   const std = [...A.variants.std, ...B.variants.std];
   // varianta se skládá i ze standardu, tak ho zkopírovat, ať dvě varianty nesdílí stejné kroky
   const copy = (arr) => arr.map((st) => { const c = JSON.parse(JSON.stringify(st)); delete c.id; return newStep(c); });
   const oneV = pair && (hasOne(A) || hasOne(B)) ? [...copy(one(A)), ...copy(one(B))] : [];
+  const bothV = pair && (hasBoth(A) || hasBoth(B)) ? [...copy(both(A)), ...copy(both(B))] : [];
   const lostLeg = !!A.junction;                      // dojezd prvniho bloku na jeho navazovaci bod zanikne
   pushHistory();
   viewSet.clear();
   const M = newBlock({ name: A.name, pair, junction: B.junction, jPin: B.jPin, jmode: B.jmode, jv: B.jv,
-                       preview: pair ? A.preview : "std", startOne: A.startOne, variants: { std, one: oneV } });
+                       preview: pair ? A.preview : "std", startOne: A.startOne, variants: { std, one: oneV, both: bothV } });
   P.blocks.splice(i, 2, M);
   selectBlock(i, "std");
   toast(`Spojeno: ${A.name} + ${B.name} = ${std.length} kroků`
@@ -1841,7 +1861,7 @@ function moveBlock(d) {
 }
 $("btnBlockDel").onclick = () => {
   const B = P.blocks[edit.b];
-  if ((B.variants.std.length || (B.variants.one || []).length) && !confirm("Smazat blok " + B.name + " i s jeho kroky?")) return;
+  if (EDIT_VARS.some((v) => (B.variants[v] || []).length) && !confirm("Smazat blok " + B.name + " i s jeho kroky?")) return;
   pushHistory();
   viewSet.clear();
   P.blocks.splice(edit.b, 1);
@@ -1895,7 +1915,7 @@ function variantOp(op) {
   if (!B.pair) return;
   const std = B.variants.std || [], one = B.variants.one || [];
   if (op.endsWith("Swap") || op === "armsHere") {      // kopie / zmena s prohozenymi rameny
-    const startOf = (v) => (edit.b === 0 ? blockStart(B, v === "one" ? "A" : "std") : compiled.route.blocks[edit.b].start);
+    const startOf = (v) => (edit.b === 0 ? blockStart(B, editKey(v)) : compiled.route.blocks[edit.b].start);
     const from = op === "toStdSwap" ? "one" : op === "toOneSwap" ? "std" : edit.v;
     const to = op === "toStdSwap" ? "std" : op === "toOneSwap" ? "one" : edit.v;
     const src = B.variants[from] || [];
@@ -1909,6 +1929,18 @@ function variantOp(op) {
     return;
   }
   const clone = (a) => a.map((s) => ({ ...JSON.parse(JSON.stringify(s)), id: nextId++ }));
+  if (op === "oneToBoth" || op === "stdToBoth") {     // typ c) z jednoho otoceneho (D = A) nebo ze standardu
+    const src = op === "oneToBoth" ? one : std;
+    if (!src.length) { toast(op === "oneToBoth" ? "„Jeden otočený“ je prázdný" : "Standard je prázdný", true); return; }
+    if ((B.variants.both || []).length && !confirm("Přepsat „oba otočené“?")) return;
+    pushHistory();
+    B.variants.both = clone(src).map((s) => (op !== "oneToBoth" || s.mode === "raw" ? s
+      : { ...s, a2: s.a1, split: s.split ? [s.split[0], s.split[1], s.split[1]] : s.split, pin: s.pin ? { pending: true, arm: 1 } : null }));
+    B.preview = "AD"; edit.v = "both"; sel = -1;
+    bindSteps(); refresh(true);
+    toast(op === "oneToBoth" ? "„Oba otočené“ = kopie „jeden otočený“, rameno D dělá to co A. Teď ho můžeš upravit." : "Standard zkopírován do „oba otočené“");
+    return;
+  }
   if (op === "swap" && !std.length && !one.length) { toast("Obě varianty jsou prázdné", true); return; }
   if (op === "toOne" && !std.length) { toast("Standard je prázdný", true); return; }
   if (op === "toStd" && !one.length) { toast("Otočený A je prázdný", true); return; }
@@ -1929,6 +1961,8 @@ $("btnVarToStd").onclick = () => variantOp("toStd");
 $("btnVarToOneSwap").onclick = () => variantOp("toOneSwap");
 $("btnVarToStdSwap").onclick = () => variantOp("toStdSwap");
 $("btnVarArmsHere").onclick = () => variantOp("armsHere");
+$("btnVarOneToBoth").onclick = () => variantOp("oneToBoth");
+$("btnVarStdToBoth").onclick = () => variantOp("stdToBoth");
 document.querySelectorAll("#bPreview button").forEach((b) => b.onclick = () => {
   const B = P.blocks[edit.b]; if (!B.pair) return;
   pushHistory(); B.preview = b.dataset.pv; selectBlock(edit.b);    // upravuje se varianta, ktera ted jede
@@ -1998,7 +2032,7 @@ function applyFlips(str) {
 $("btnFlips").onclick = () => { if (applyFlips($("bFlips").value)) toast("Náhled nastaven podle otočených dílků"); };
 $("btnFlipsReset").onclick = () => { $("bFlips").value = "0".repeat(16); applyFlips($("bFlips").value); };
 $("btnMakePairs").onclick = () => {
-  if (P.blocks.some((B) => B.variants.std.length || (B.variants.one || []).length) &&
+  if (P.blocks.some((B) => EDIT_VARS.some((v) => (B.variants[v] || []).length)) &&
       !confirm("Přidat 8 nových bloků pro dvojice na konec trasy? Stávající bloky zůstanou.")) return;
   pushHistory();
   const empty = P.blocks.length === 1 && !P.blocks[0].variants.std.length && !P.blocks[0].pair;
@@ -2063,7 +2097,7 @@ function simFlips() {
   const d = P.flips || "0".repeat(16);
   // dvojice upravovaneho bloku: dilky podle varianty, kterou prave upravujes (standard = nic, otoceny A = dilek A otoceny)
   const pr = (P.blocks[edit.b] || {}).pair, rb = compiled && compiled.route.blocks[edit.b];
-  const k = rb ? rb.key : edit.v === "one" ? "A" : "std";             // varianta, ktera opravdu jede
+  const k = rb ? rb.key : editKey(edit.v);             // varianta, ktera opravdu jede
   const fl = [k === "A" || k === "AD", k === "D" || k === "AD"];
   return SIM_NAMES.map((n) => (pr && (n === pr[0] || n === pr[1]) ? fl[n === pr[0] ? 0 : 1] : d[ORDER.indexOf(n)] === "1"));
 }
@@ -2588,12 +2622,18 @@ function importBlocks(list, calib) {
     const startOne = sA && !(s0 && sameState(sA, s0)) ? sA : null;
     const hasOne = Array.isArray(b.A) && b.A.length && !same(b.A, b.std);
     const one = hasOne ? importEntries(b.A, startOne ? { ...st, ...startOne } : st) : [];
+    // "oba" vlastni, jen kdyz se lisi od dopocitaneho (A s ramenem D jako A)
+    const derivedAD = Array.isArray(b.A) ? b.A.map((e) => (e && Array.isArray(e.xy) && e.xy.length === 3 ? { ...e, xy: [e.xy[0], e.xy[1], e.xy[1]] } : e)) : null;
+    const strip = (l) => (l || []).map((e) => (e && e.xy ? [e.t, e.xy] : e));
+    const hasBoth = Array.isArray(b.AD) && b.AD.length && !same(strip(b.AD), strip(derivedAD)) && !same(b.AD, b.std);
+    const startBoth = startOne ? { ...st, r: startOne.r, a1: startOne.a1, a2: startOne.a1 } : st;
+    const both = hasBoth ? importEntries(b.AD, startBoth) : [];
     const pair = Array.isArray(b.pair) && b.pair.length === 2 ? [...b.pair] : null;
     const last = std.length ? std[std.length - 1] : st;
     const junction = pair && round(last.a1) === round(last.a2) ? { r: round(last.r), a1: round(last.a1), a2: round(last.a2) } : null;
     if (pair && !junction) importWarn.add((b.name || "blok " + (bi + 1)) + ": konec má rozdílné A a D, navazovací bod nenastaven");
     st = { ...st, r: last.r, a1: last.a1, a2: last.a2 };
-    return newBlock({ name: b.name || "Blok " + (bi + 1), pair, variants: { std, one }, junction,
+    return newBlock({ name: b.name || "Blok " + (bi + 1), pair, variants: { std, one, both }, junction,
                       mono: pair && (b.mono === 0 || b.mono === 1) ? b.mono : null,
                       jPin: junction ? { pending: true, arm: 1 } : null, startOne });
   });
@@ -2644,15 +2684,16 @@ function loadProject(o) {
   const mkSteps = (arr) => (arr || []).map((s) => { const c = { ...s }; delete c.id; return newStep(c); });
   if (o.blocks && o.blocks.length) {
     P.blocks = o.blocks.map((b) => { const c = { ...b }; delete c.id;
-      return newBlock({ ...c, variants: { std: mkSteps(b.variants && b.variants.std), one: mkSteps(b.variants && b.variants.one) } }); });
+      return newBlock({ ...c, variants: { std: mkSteps(b.variants && b.variants.std), one: mkSteps(b.variants && b.variants.one),
+                                          both: mkSteps(b.variants && b.variants.both) } }); });
   } else {
-    P.blocks = [newBlock({ name: "Blok 1", variants: { std: mkSteps(o.steps), one: [] } })];   // stary projekt bez bloku
+    P.blocks = [newBlock({ name: "Blok 1", variants: { std: mkSteps(o.steps), one: [], both: [] } })];   // stary projekt bez bloku
   }
   delete P.steps;
   if (!o.jauto) migrateJunctions();                      // starsi projekt: navazovaci bod byl zvlast
   const ui = P.ui || {}; delete P.ui;      // co bylo vybrane / otevrene, kdyz se projekt ukladal
   edit.b = Number.isInteger(ui.b) && P.blocks[ui.b] ? ui.b : 0;
-  { const B0 = P.blocks[edit.b]; edit.v = B0.pair && (B0.preview || "std") !== "std" ? "one" : "std"; }   // upravuje se to, co jede
+  { const B0 = P.blocks[edit.b]; edit.v = B0.pair ? keyBase(B0.preview || "std") : "std"; }   // upravuje se to, co jede
   bindSteps();
   exportFormat = (P.export && P.export.format) || "dict";
   exportKind = ui.exportKind === "blocks" ? "blocks" : "flat";
@@ -2795,18 +2836,27 @@ async function runCmdsInner(cmds) {
     const blk = c.block ?? edit.b, st = c.junction ? -1 : (c.step ?? -1);
     if (robot.playing !== st || robot.playBlock !== blk) {
       robot.playing = st; robot.playBlock = blk;
-      if (blk === edit.b && st >= 0 && (c.block === undefined || compiled.route.blocks[blk].base === (edit.v === "one" ? "one" : "std"))) sel = st;
+      if (blk === edit.b && st >= 0 && (c.block === undefined || compiled.route.blocks[blk].base === edit.v)) sel = st;
       refresh(true);
     }
     // D = plynuly 2D: rychlosti dopocitat od skutecne polohy robota (jako _2D v main.py)
-    const V = c.t === "D" && robot.state ? syncV(robot.state, c.to, c.V) : c.V;
+    const cV = robot.maxSpeed ? [CONST.v.max[0], CONST.v.max[1], CONST.v.max[1]] : c.V;   // cervene tlacitko: vse na max
+    const V = c.t === "D" && robot.state ? syncV(robot.state, c.to, cV) : cV;
     if (!(await sendMove(c.to, V))) return false;
     if (!(await waitDone())) return false;
     await sleep(P.calib.over);
     const nx = cmds[cmds.indexOf(c) + 1];
     const last = !nx || nx.step !== c.step || nx.block !== c.block;
-    if ($("lAsk").checked && last && nx) {
-      toast("Hotovo. Enter = další krok, Esc = stop");
+    const blockEnd = nx && (nx.block ?? edit.b) !== (c.block ?? edit.b);
+    const mode = $("lMode").value;
+    const reached = mode === "until" && blockEnd && (c.block ?? edit.b) + 1 >= (+$("lUntil").value || 1);
+    if (nx && ((mode === "step" && last) || ((mode === "block" || reached) && blockEnd))) {
+      if (reached) {
+        $("lMode").value = "step";             // cil dosazen: pri dalsim pokracovani se zeptat znovu
+        $("lUntil").style.display = "none";
+        $("lUntil").value = (c.block ?? edit.b) + 2;
+        toast(`Blok ${(c.block ?? edit.b) + 1} hotov. Zvol režim jízdy a Enter = pokračovat, Esc = stop`);
+      } else toast(mode === "block" ? "Blok hotov. Enter = další blok, Esc = stop" : "Hotovo. Enter = další krok, Esc = stop");
       await new Promise((res) => (robot.waitEnter = res));
       if (robot.abort) break;
     }
@@ -2827,6 +2877,13 @@ function liveFollow() {
     sendMove(st, V);
   }, 120);
 }
+$("btnMaxSpeed").onclick = () => {
+  robot.maxSpeed = !robot.maxSpeed;
+  $("btnMaxSpeed").textContent = robot.maxSpeed ? "MAX rychlost: ZAPNUTO" : "Vše na max rychlost";
+  $("btnMaxSpeed").classList.toggle("on", robot.maxSpeed);
+  if (robot.maxSpeed) toast("Testovací jízda poběží na maximální rychlost (platí od dalšího příkazu)", true);
+};
+$("lMode").onchange = () => { $("lUntil").style.display = $("lMode").value === "until" ? "" : "none"; };
 $("btnConnect").onclick = connect;
 $("btnDisconnect").onclick = disconnect;
 $("btnStop").onclick = stopRobot;

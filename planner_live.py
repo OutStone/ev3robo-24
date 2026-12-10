@@ -52,6 +52,7 @@ except ImportError:
 PORT = 9999
 WATCHDOG_MS = 1500          # bez prikazu tak dlouho -> stop
 POLL_MS = 20                # jak casto kontrolovat sit a tlacitka
+MIN_SPEED = 5               # deg/s; pod 1 se rychlost zaokrouhli na 0 a motor da "Invalid argument"
 
 # --------------------------------------------------------------- robot (stejne jako manual_drive.py)
 ev3 = EV3Brick()
@@ -120,7 +121,7 @@ def handle(cmd):
                    ("a2", num(cmd.get("a2")), v[2])]
         for key, target, speed in targets:
             if target is not None:
-                MOTORS[key].run_target(abs(speed), target, wait=False)
+                MOTORS[key].run_target(max(MIN_SPEED, int(abs(speed))), target, wait=False)
         return state()
 
     if op == "jog":

@@ -24,6 +24,10 @@ Quick = {
     'rotor': 500,
     'arm' : 200
 }
+Max = {
+    'rotor': 1000,
+    'arm' : 1000
+}
 Slow = {
     'rotor': 250,
     'arm' : 50
@@ -34,6 +38,7 @@ rot_m = 10400 # degrees of motor coresponding to 360 degs of arm rotation
 arm_m = 1002/60  # degrees of motor coresponding to 60cm TODO:(check) of arm movement / 60 cm of movement
 
 v = {
+        "max" :   [ Max['rotor'], Max['arm'], Max['arm']],
         "ultra" : [ Ultra['rotor'], Ultra['arm'], Ultra['arm']],
         "fast" :  [ Fast[ 'rotor'], Fast[ 'arm'],  Fast['arm']],
         "quick" : [ Quick['rotor'], Quick['arm'], Quick['arm']],

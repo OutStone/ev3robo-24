@@ -77,7 +77,7 @@ def read_constants():
                 env[node.targets[0].id] = safe_eval(node.value, env)
             except Exception:
                 pass
-    v = env.get("v") or {"ultra": [900, 500], "fast": [700, 300], "quick": [500, 200], "slow": [250, 50]}
+    v = env.get("v") or {"max": [1000, 1000], "ultra": [900, 500], "fast": [700, 300], "quick": [500, 200], "slow": [250, 50]}
     return {"v": v, "rot_m": env.get("rot_m", 10400), "arm_m": env.get("arm_m", 1002 / 60),
             "safety_delay": env.get("safety_delay", 100), "game_ms": env.get("GameLenght", 90000)}
 

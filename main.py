@@ -107,7 +107,7 @@ def _2D(coords,speeds = ['fast','fast','fast']):
     not_finished = []
     for i in indexes:
         Motors[i].run_target(
-                    rych[i],
+                    max(5, rych[i]),    # under ~1 deg/s the speed rounds to 0 -> "Invalid argument"
                     coords[i],
                     wait=False
         )
