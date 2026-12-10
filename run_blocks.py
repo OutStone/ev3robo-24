@@ -127,7 +127,8 @@ def sync_speeds(targets, vs):
     T = max(d[i] / vs[i] for i in range(3) if vs[i] > 0)
     if T <= 0:
         return vs
-    return [vs[i] if d[i] < 1 else d[i] / T for i in range(3)]
+    # min 5 deg/s: pod ~1 deg/s se rychlost zaokrouhli na 0 a motor da "Invalid argument"
+    return [vs[i] if d[i] < 1 else min(vs[i], max(5, d[i] / T)) for i in range(3)]
 
 
 def run_cmd(cmd):

@@ -210,16 +210,20 @@
 
       <div class="group" id="bVarGroup">
         <h3>Varianty</h3>
-        <div class="note">Kreslíš dvě: <b>standard</b> a <b>otočený A</b> (otočený dílek u ramene A). <b>Otočený D</b> si planner udělá prohozením ramen a <b>oba otočené</b> tak, že rameno D zopakuje pohyb ramene A. Variantu přepneš v seznamu bloků.</div>
+        <div class="note">Blok s dvojicí dílků má tři typy: <b>a) žádný otočený</b> (standard), <b>b) jeden otočený</b> (kreslíš pro otočený dílek u ramene A, pro dílek u ramene D si planner prohodí ramena) a <b>c) oba otočené</b>. Když necháš „oba otočené“ prázdné, pojede „jeden otočený“ a rameno D zopakuje rameno A. Blok bez dvojice má jen jeden pevný typ. Typ přepneš v seznamu bloků.</div>
         <div class="row">
-          <button class="btn small" id="btnVarSwap" title="Prohodí celé kroky standardu a otočeného A">Prohodit standard ⇄ otočený A</button>
-          <button class="btn small" id="btnVarToOne">Standard → otočený A</button>
-          <button class="btn small" id="btnVarToStd">Otočený A → standard</button>
+          <button class="btn small" id="btnVarOneToBoth" title="Kopie „jeden otočený“, rameno D dělá to co A">Jeden otočený → oba (D = A)</button>
+          <button class="btn small" id="btnVarStdToBoth">Standard → oba</button>
+        </div>
+        <div class="row">
+          <button class="btn small" id="btnVarSwap" title="Prohodí celé kroky standardu a „jeden otočený“">Prohodit standard ⇄ jeden otočený</button>
+          <button class="btn small" id="btnVarToOne">Standard → jeden otočený</button>
+          <button class="btn small" id="btnVarToStd">Jeden otočený → standard</button>
         </div>
         <div class="hint">S prohozenými rameny: A pojede to, co jelo D (rotor stejný). Hodí se, když v otočeném jede A to, co ve standardu D.</div>
         <div class="row">
-          <button class="btn small" id="btnVarToOneSwap">Standard → otočený A, ramena A ⇄ D</button>
-          <button class="btn small" id="btnVarToStdSwap">Otočený A → standard, ramena A ⇄ D</button>
+          <button class="btn small" id="btnVarToOneSwap">Standard → jeden otočený, ramena A ⇄ D</button>
+          <button class="btn small" id="btnVarToStdSwap">Jeden otočený → standard, ramena A ⇄ D</button>
           <button class="btn small" id="btnVarArmsHere">Prohodit A ⇄ D v téhle variantě</button>
           <button class="btn small" id="btnVarUnifyA" title="Obě ramena pojedou to, co teď jede rameno A (D ho zkopíruje). Hodí se pro dílek, který se u obou ramen otáčí stejně">Obě ramena podle A</button>
           <button class="btn small" id="btnVarUnifyD" title="Obě ramena pojedou to, co teď jede rameno D (A ho zkopíruje)">Obě ramena podle D</button>
@@ -346,7 +350,17 @@
           <button class="btn" id="btnPlayBlock">Jen tento blok</button>
           <button class="btn" id="btnPlayAll">Celou trasu</button>
         </div>
-        <label class="check"><input type="checkbox" id="lAsk"> po každém kroku čekat na Enter</label>
+        <div class="row"><button class="btn danger" id="btnMaxSpeed" title="Všechny příkazy testovací jízdy pojedou rychlostí max">Vše na max rychlost</button></div>
+        <div class="row">
+          <label for="lMode">Testovací jízda:</label>
+          <select id="lMode">
+            <option value="step" selected>po krocích (Enter po každém tahu)</option>
+            <option value="block">po blocích (Enter na konci bloku)</option>
+            <option value="until">do bloku č. … (včetně)</option>
+            <option value="all">do konce bez zastavení</option>
+          </select>
+          <input type="number" id="lUntil" min="1" step="1" value="1" style="width:4.5em;display:none" title="číslo bloku, do kterého (včetně) robot pojede">
+        </div>
       </div>
 
       <div class="group">

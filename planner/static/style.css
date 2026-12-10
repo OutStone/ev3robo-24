@@ -99,6 +99,7 @@ h2 { font-size: 15px; font-weight: 600; margin: 0; }
 .btn.primary { background: var(--route); border-color: var(--route); color: #fff; }
 .btn.primary:hover { background: #174fb3; }
 .btn.danger { background: var(--robot); border-color: var(--robot); color: #fff; }
+.btn.danger.on { box-shadow: 0 0 0 3px #fff, 0 0 0 5px var(--robot); font-weight: 700; }
 .btn.small { padding: 2px 7px; font-size: 13px; }
 .btn.icon { padding: 3px 7px; min-width: 28px; }
 .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
